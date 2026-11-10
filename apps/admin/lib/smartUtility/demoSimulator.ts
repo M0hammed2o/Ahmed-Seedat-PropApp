@@ -20,6 +20,8 @@ import { fetchAll } from './data';
 export const SIMULATED_DEMO_ORG_IDS: readonly string[] = [
   // Fictional client demo organisation (docs kept outside the repo), approved by the owner 2026-11-03..
   '2b0262c0-6627-4565-b1a0-b7e2a6d0aad4',
+  // Second copy of the same fictional demo for another client login, approved by the owner 2026-11-10.
+  '81278871-0b9e-4409-b898-9174a9c13203',
 ];
 
 export const SIMULATED_READING_NOTE =

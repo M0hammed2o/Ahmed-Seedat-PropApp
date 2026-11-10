@@ -147,8 +147,11 @@ describe('runDemoMeterSimulation', () => {
     expected_interval_minutes: 60,
   };
 
-  it('only the one approved client demo organisation is on the allow-list', () => {
-    expect(SIMULATED_DEMO_ORG_IDS).toEqual(['2b0262c0-6627-4565-b1a0-b7e2a6d0aad4']);
+  it('only the approved fictional client demo organisations are on the allow-list', () => {
+    expect(SIMULATED_DEMO_ORG_IDS).toEqual([
+      '2b0262c0-6627-4565-b1a0-b7e2a6d0aad4',
+      '81278871-0b9e-4409-b898-9174a9c13203',
+    ]);
   });
 
   it('writes labelled simulator readings and the meter last-reading bookkeeping', async () => {
