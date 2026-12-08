@@ -328,7 +328,9 @@ export function ManualInvoiceForm({
                     <span className="text-light-textMuted dark:text-dark-textMuted">
                       Description
                     </span>
-                  ) : null}
+                  ) : (
+                    <span className="sr-only">Description, line {i + 1}</span>
+                  )}
                   <input
                     value={line.description}
                     onChange={(e) => updateLine(i, { description: e.target.value })}
@@ -338,7 +340,9 @@ export function ManualInvoiceForm({
                 <label className="block text-xs">
                   {i === 0 ? (
                     <span className="text-light-textMuted dark:text-dark-textMuted">Qty</span>
-                  ) : null}
+                  ) : (
+                    <span className="sr-only">Quantity, line {i + 1}</span>
+                  )}
                   <input
                     type="number"
                     min="0"
@@ -351,7 +355,9 @@ export function ManualInvoiceForm({
                 <label className="block text-xs">
                   {i === 0 ? (
                     <span className="text-light-textMuted dark:text-dark-textMuted">Rate</span>
-                  ) : null}
+                  ) : (
+                    <span className="sr-only">Rate, line {i + 1}</span>
+                  )}
                   <input
                     type="number"
                     min="0"

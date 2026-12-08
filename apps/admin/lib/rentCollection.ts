@@ -45,15 +45,18 @@ interface InvoicePaymentsRow {
 
 export async function loadPaidCentsByLeasePeriod(
   supabase: SupabaseClient,
-  options: { fromPeriod: string; orgId?: string },
+  // orgIds: the caller's visible organisations (lib/activeOrg.ts visibleOrgIds) -- same rows as RLS alone,
+  // without Postgres evaluating the invoice policy for every organisation's invoices (TD-96).
+  options: { fromPeriod: string; orgId?: string; orgIds?: string[] },
 ): Promise<PaidCentsByLeasePeriod> {
   const rows = await fetchAllPages<InvoicePaymentsRow>('invoice payments', (from, to) => {
     let q = supabase
       .from('invoices')
       .select('lease_id, period, voided_at, invoice_payments(amount, reversed_at)')
-      .neq('source', 'manual')
+      .eq('source', 'rent_schedule')
       .gte('period', options.fromPeriod);
     if (options.orgId) q = q.eq('org_id', options.orgId);
+    if (options.orgIds) q = q.in('org_id', options.orgIds);
     return q.order('id', { ascending: true }).range(from, to);
   });
   const paid: PaidCentsByLeasePeriod = new Map();

@@ -57,10 +57,16 @@ async function createUnconfirmedUserWithTokenHash(
   return { userId: body.id, email, tokenHash: body.hashed_token };
 }
 
+// The route rate-limits per client IP (10 attempts a minute) in a bucket stored in the database. Without an IP every
+// run of this file -- and any other test calling the route within the same minute -- shared one bucket, so a quick
+// re-run failed with 429. A per-run test IP isolates it (non-production honours X-Forwarded-For, lib/clientIp.ts),
+// the same pattern e2e/auth-security.spec.ts uses.
+const TEST_CLIENT_IP = `10.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.${1 + Math.floor(Math.random() * 250)}`;
+
 function postRequest(payload: unknown): NextRequest {
   return new NextRequest('http://localhost:3000/api/v1/auth/confirm', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': TEST_CLIENT_IP },
     body: JSON.stringify(payload),
   });
 }

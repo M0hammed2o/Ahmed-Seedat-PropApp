@@ -1,0 +1,98 @@
+# Browser (Playwright) suite in CI (2026-11-19). Manual trigger only: it runs when someone starts it from the Actions
+# tab, never on push. It uses an isolated, throw-away local Supabase stack and fictional test users; it has no access
+# to production and needs no secrets (every third-party key is blanked by the Playwright configs).
+#
+# Two lanes (apps/admin/e2e/lanes.ts):
+#   1. production build (`next build` + `next start`): every spec except the few that need development behaviour;
+#   2. development server: only those few specs.
+# A local ClamAV service scans uploads, so document tests use a real scanner.
+name: e2e
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      clamav:
+        image: clamav/clamav:1.4
+        ports:
+          - 3310:3310
+    env:
+      CLAMAV_HOST: 127.0.0.1
+      CLAMAV_PORT: '3310'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.111.0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm --filter admin exec playwright install --with-deps chromium
+
+      - name: Start local Supabase stack (isolated, fresh)
+        run: |
+          supabase start
+          supabase db reset
+
+      - name: Production build with local-only public values
+        working-directory: apps/admin
+        env:
+          NEXT_PUBLIC_DEMO_MODE: ''
+          ALLOW_DEMO_MODE: ''
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+          NEXT_PUBLIC_APP_URL: http://127.0.0.1:3100
+        run: npx next build
+
+      - name: Wait for ClamAV
+        run: |
+          for i in $(seq 1 60); do
+            if printf 'PING\n' | timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/3310; cat >&3; timeout 2 cat <&3' | grep -q PONG; then
+              echo ready; exit 0
+            fi
+            sleep 5
+          done
+          echo 'ClamAV did not start'; exit 1
+
+      - name: Lane 1 - production build
+        working-directory: apps/admin
+        run: npx playwright test -c playwright.prodbuild.config.ts --reporter=line
+
+      - name: Lane 2 - development-only specs
+        if: always()
+        working-directory: apps/admin
+        run: npx playwright test -c playwright.devonly.config.ts --reporter=line
+
+      - name: Upload traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: apps/admin/test-results
+          retention-days: 7
+
+      - name: Stop local Supabase stack
+        if: always()
+        run: supabase stop

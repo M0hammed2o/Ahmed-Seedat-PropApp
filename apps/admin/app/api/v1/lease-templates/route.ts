@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { MAX_UPLOAD_FILE_BYTES, oversizedUploadResponse } from '@/lib/uploadLimits';
 import { leaseTemplateUploadMetadataSchema } from '@propvault/validation';
 import { LEASE_TEMPLATE_MIME_TYPES } from '@propvault/types';
 import { getServerSupabaseClient, getServiceRoleClient } from '@/lib/supabase/server';
@@ -11,7 +12,7 @@ import { writeAuditEvent } from '@/lib/audit';
 
 const DOCX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
-const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // matches the 'documents' bucket's own limit, same bucket is reused
+const MAX_FILE_SIZE_BYTES = MAX_UPLOAD_FILE_BYTES; // TD-116: what Next delivers through proxy.ts (bucket allows 25 MB)
 
 /**
  * GET/POST /api/v1/lease-templates (PWA_V1_COMPLETION_PLAN.md #9). Reuses the existing
@@ -66,6 +67,8 @@ export async function POST(request: NextRequest) {
 
   let form: FormData;
   try {
+    const oversized = oversizedUploadResponse(request);
+    if (oversized) return oversized;
     form = await request.formData();
   } catch {
     return NextResponse.json(
@@ -91,7 +94,7 @@ export async function POST(request: NextRequest) {
   }
   if (file.size > MAX_FILE_SIZE_BYTES) {
     return NextResponse.json(
-      { error: { code: 'file_too_large', message: 'File must be 25MB or smaller.' } },
+      { error: { code: 'file_too_large', message: 'File must be 10 MB or smaller.' } },
       { status: 400 },
     );
   }

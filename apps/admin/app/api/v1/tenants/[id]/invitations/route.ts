@@ -74,7 +74,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     );
   }
 
-  const limited = await rateLimitOrRespond(supabase, `tenant-invitation-create:${user.id}`, 20, 60);
+  const limited = await rateLimitOrRespond(`tenant-invitation-create:${user.id}`, 20, 60);
   if (limited) return limited;
 
   const { data: tenant, error: tenantError } = await supabase

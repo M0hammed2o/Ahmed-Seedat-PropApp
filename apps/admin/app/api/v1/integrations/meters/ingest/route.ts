@@ -20,13 +20,13 @@ const MAX_BODY_BYTES = 256 * 1024;
 export async function POST(request: NextRequest) {
   const service = getServiceRoleClient();
   const ip = resolveTrustedClientIp(request);
-  const ipLimited = await rateLimitOrRespond(service, `meter-ingest-ip:${ip}`, 600, 60);
+  const ipLimited = await rateLimitOrRespond(`meter-ingest-ip:${ip}`, 600, 60);
   if (ipLimited) return ipLimited;
 
   const token = bearerFrom(request.headers.get('authorization'));
   const prefix = token ? parseTokenPrefix(token) : null;
   if (prefix) {
-    const tokenLimited = await rateLimitOrRespond(service, `meter-ingest-token:${prefix}`, 300, 60);
+    const tokenLimited = await rateLimitOrRespond(`meter-ingest-token:${prefix}`, 300, 60);
     if (tokenLimited) return tokenLimited;
   }
 

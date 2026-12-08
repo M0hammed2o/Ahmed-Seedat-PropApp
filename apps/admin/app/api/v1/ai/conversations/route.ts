@@ -30,12 +30,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const rateLimited = await rateLimitOrRespond(
-    supabase,
-    `ai-conversation-create:${user.id}`,
-    20,
-    3600,
-  );
+  const rateLimited = await rateLimitOrRespond(`ai-conversation-create:${user.id}`, 20, 3600);
   if (rateLimited) return rateLimited;
 
   let body: unknown;

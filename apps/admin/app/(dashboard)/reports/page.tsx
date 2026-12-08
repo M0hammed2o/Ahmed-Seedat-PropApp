@@ -16,13 +16,20 @@ import { ADMIN_DEMO_MODE } from '@/lib/demoMode';
 import { resolvePortalSession } from '@/lib/orgSession';
 import { resolveSummaryMonth, resolvePeriodRange } from '@/lib/dashboardKpis';
 import { fetchAllPagesResult } from '@/lib/pagedRead';
+import { visibleOrgIds } from '@/lib/activeOrg';
 import {
   loadPaidCentsByLeasePeriod,
   earliestPeriodNeeded,
   schedulePaid,
 } from '@/lib/rentCollection';
 import { southAfricanDateOf, southAfricanNow, southAfricanToday } from '@/lib/southAfricanTime';
-import { loadPortfolioFinancialOverview } from '@/lib/financialOverview';
+import {
+  loadScopedFinancialOverview,
+  ownershipAttributionFor,
+  type ConsolidatedFinancialOverview,
+} from '@/lib/financialOverview';
+import { inScope, parseScopeSelection, resolveScope, type ScopeOwner } from '@/lib/portfolioScope';
+import { DashboardFiltersBar } from '@/components/dashboard/DashboardFiltersBar';
 import { FinancialOverviewSection } from '@/components/dashboard/FinancialOverviewSection';
 
 function currency(n: number): string {
@@ -63,8 +70,13 @@ function lastNMonthKeys(n: number): string[] {
   return keys;
 }
 
-export default async function ReportsPage() {
-  const data = ADMIN_DEMO_MODE ? demoData() : await loadData();
+type SearchParams = { searchParams: Promise<{ owner?: string; propertyId?: string }> };
+
+export default async function ReportsPage({ searchParams }: SearchParams) {
+  const { owner, propertyId } = await searchParams;
+  const data = ADMIN_DEMO_MODE
+    ? demoData()
+    : await loadData(parseScopeSelection({ owner, propertyId }));
 
   const stats = [
     { label: 'Revenue YTD', value: currency(data.stats.revenueYtd) },
@@ -76,6 +88,25 @@ export default async function ReportsPage() {
   return (
     <div className="space-y-5 animate-rise">
       <PageHeader title="Reports" subtitle="A snapshot across your portfolio." />
+      {!ADMIN_DEMO_MODE ? (
+        <DashboardFiltersBar
+          basePath="/reports"
+          hidePeriod
+          properties={data.scope.propertyOptions}
+          owners={data.scope.ownerOptions}
+          selectedOwner={data.scope.selectedOwner}
+          selectedPropertyId={data.scope.selectedPropertyId}
+          selectedPeriod="this_month"
+        />
+      ) : null}
+      {data.scope.label ? (
+        <p className="text-[12px] text-muted-foreground" data-testid="reports-scope-note">
+          Showing {data.scope.label}
+          {data.scope.sharedInScope > 0
+            ? ` — ${data.scope.sharedInScope} shared ${data.scope.sharedInScope === 1 ? 'property is' : 'properties are'} counted in full; each owner's share is on the Group overview.`
+            : '.'}
+        </p>
+      ) : null}
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {stats.map((s) => (
@@ -105,6 +136,10 @@ export default async function ReportsPage() {
         periodLabel={data.financialOverviewMonthLabel}
         manageBudgetHref="/budget"
         manageUtilitiesHref="/properties"
+        unavailableReason={data.financialOverviewContext.unavailableReason ?? undefined}
+        scopeNote={data.financialOverviewContext.scopeNote}
+        attribution={data.financialOverviewContext.attribution}
+        budgetUnavailable={data.financialOverviewContext.budgetUnavailable}
       />
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
@@ -316,11 +351,30 @@ interface ReportsData {
   };
   financialOverview: OwnerFinancialSummary | null;
   financialOverviewMonthLabel: string;
+  /** TD-101: scope note, ownership-attributed figures and budget availability for the overview. */
+  financialOverviewContext: Omit<ConsolidatedFinancialOverview, 'summary'>;
+  /** TD-101 ownership/property scope. */
+  scope: {
+    label: string | null;
+    sharedInScope: number;
+    selectedOwner: string;
+    selectedPropertyId: string;
+    ownerOptions: ScopeOwner[];
+    propertyOptions: Array<{ id: string; nickname: string }>;
+  };
 }
 
 function demoData(): ReportsData {
   const months = lastNMonthKeys(6).map((k) => k.slice(5));
   return {
+    scope: {
+      label: null,
+      sharedInScope: 0,
+      selectedOwner: '',
+      selectedPropertyId: '',
+      ownerOptions: [],
+      propertyOptions: [],
+    },
     monthly: [],
     incomeExpense: months.map((m, i) => ({
       label: m,
@@ -366,14 +420,23 @@ function demoData(): ReportsData {
       budgetAlerts: [],
       utilityAnomalyAlerts: [],
     },
+    financialOverviewContext: {
+      budgetUnavailable: false,
+      propertyCount: 4,
+      attribution: null,
+      unavailableReason: null,
+      scopeNote: null,
+    },
   };
 }
 
-async function loadData(): Promise<ReportsData> {
+async function loadData(selection: ReturnType<typeof parseScopeSelection>): Promise<ReportsData> {
   const supabase = await getServerSupabaseClient();
   const monthKeys = lastNMonthKeys(12);
   const yearStart = `${southAfricanNow().getFullYear()}-01-01`;
 
+  // Explicit org scope (lib/activeOrg.ts): RLS-only list reads evaluated every organisation's rows.
+  const orgs = await visibleOrgIds();
   const [
     propertiesResult,
     unitsResult,
@@ -384,12 +447,19 @@ async function loadData(): Promise<ReportsData> {
     invoicesResult,
     invoicePaymentsResult,
     vendorBillsResult,
+    ownersResult,
+    propertyOwnersResult,
   ] = await Promise.all([
-    supabase.from('properties').select('id, nickname').eq('status', 'active'),
+    supabase.from('properties').select('id, nickname').in('org_id', orgs).eq('status', 'active'),
     // Every list below grows with time, so each is paged past PostgREST's 1000-row cap
     // (lib/pagedRead.ts) and ordered by id so pages never overlap.
     fetchAllPagesResult<{ id: string; property_id: string; status: string }>('units', (f, t) =>
-      supabase.from('units').select('id, property_id, status').order('id').range(f, t),
+      supabase
+        .from('units')
+        .select('id, property_id, status')
+        .in('org_id', orgs)
+        .order('id')
+        .range(f, t),
     ),
     fetchAllPagesResult<{ lease_id: string; due_date: string; amount: number; status: string }>(
       'rent schedule',
@@ -397,18 +467,35 @@ async function loadData(): Promise<ReportsData> {
         supabase
           .from('rent_schedules')
           .select('id, lease_id, due_date, amount, status')
+          .in('org_id', orgs)
           .order('id')
           .range(f, t),
     ),
-    fetchAllPagesResult<{ created_at: string; amount: number; status: string }>(
-      'expenses',
-      (f, t) =>
-        supabase.from('expenses').select('id, created_at, amount, status').order('id').range(f, t),
+    fetchAllPagesResult<{
+      created_at: string;
+      amount: number;
+      status: string;
+      property_id: string | null;
+    }>('expenses', (f, t) =>
+      supabase
+        .from('expenses')
+        .select('id, created_at, amount, status, property_id')
+        .in('org_id', orgs)
+        .order('id')
+        .range(f, t),
     ),
-    fetchAllPagesResult<{ status: string }>('maintenance tickets', (f, t) =>
-      supabase.from('maintenance_tickets').select('id, status').order('id').range(f, t),
+    fetchAllPagesResult<{ id: string; status: string; property_id: string }>(
+      'maintenance tickets',
+      (f, t) =>
+        supabase
+          .from('maintenance_tickets')
+          .select('id, status, property_id')
+          .in('org_id', orgs)
+          .order('id')
+          .range(f, t),
     ),
     fetchAllPagesResult<{
+      id: string;
       unit_id: string;
       start_date: string;
       end_date: string | null;
@@ -417,13 +504,23 @@ async function loadData(): Promise<ReportsData> {
       supabase
         .from('leases')
         .select('id, unit_id, start_date, end_date, status')
+        .in('org_id', orgs)
         .order('id')
         .range(f, t),
     ),
-    fetchAllPagesResult<{ id: string; amount: number; period: string; voided_at: string | null }>(
-      'invoices',
-      (f, t) =>
-        supabase.from('invoices').select('id, amount, period, voided_at').order('id').range(f, t),
+    fetchAllPagesResult<{
+      id: string;
+      amount: number;
+      period: string;
+      voided_at: string | null;
+      lease_id: string;
+    }>('invoices', (f, t) =>
+      supabase
+        .from('invoices')
+        .select('id, amount, period, voided_at, lease_id')
+        .in('org_id', orgs)
+        .order('id')
+        .range(f, t),
     ),
     fetchAllPagesResult<{
       invoice_id: string;
@@ -434,20 +531,30 @@ async function loadData(): Promise<ReportsData> {
       supabase
         .from('invoice_payments')
         .select('id, invoice_id, amount, paid_at, reversed_at')
+        .in('org_id', orgs)
         .order('id')
         .range(f, t),
     ),
-    fetchAllPagesResult<{ amount: number; status: string; created_at: string }>(
-      'vendor bills',
-      (f, t) =>
-        supabase
-          .from('vendor_bills')
-          .select('id, amount, status, created_at')
-          .not('maintenance_ticket_id', 'is', null)
-          .gte('created_at', yearStart)
-          .order('id')
-          .range(f, t),
+    fetchAllPagesResult<{
+      amount: number;
+      status: string;
+      created_at: string;
+      maintenance_ticket_id: string | null;
+    }>('vendor bills', (f, t) =>
+      supabase
+        .from('vendor_bills')
+        .select('id, amount, status, created_at, maintenance_ticket_id')
+        .in('org_id', orgs)
+        .not('maintenance_ticket_id', 'is', null)
+        .gte('created_at', yearStart)
+        .order('id')
+        .range(f, t),
     ),
+    supabase.from('owners').select('id, name, owner_type').in('org_id', orgs).order('name'),
+    supabase
+      .from('property_owners')
+      .select('property_id, owner_id, ownership_pct, properties!inner(org_id)')
+      .in('properties.org_id', orgs),
   ]);
   if (propertiesResult.error)
     throw new Error(`Failed to load properties: ${propertiesResult.error.message}`);
@@ -461,11 +568,47 @@ async function loadData(): Promise<ReportsData> {
   if (vendorBillsResult.error)
     throw new Error(`Failed to load vendor bills: ${vendorBillsResult.error.message}`);
 
-  const rentRowsAll = rentSchedulesResult.data;
+  // TD-101: one ownership/property scope for every report below (lib/portfolioScope.ts). Archived
+  // units are excluded from occupancy.
+  const allProperties = propertiesResult.data ?? [];
+  const allUnits = unitsResult.data ?? [];
+  const scopeOwners: ScopeOwner[] = (ownersResult.data ?? []).map((o) => ({
+    id: o.id as string,
+    name: o.name as string,
+    ownerType: o.owner_type as ScopeOwner['ownerType'],
+  }));
+  const visiblePropertyIds = new Set(allProperties.map((p) => p.id));
+  const visibleOwnerIds = new Set(
+    (propertyOwnersResult.data ?? [])
+      .filter((r) => visiblePropertyIds.has(r.property_id as string))
+      .map((r) => r.owner_id as string),
+  );
+  const scope = resolveScope({
+    selection,
+    propertyIds: allProperties.map((p) => p.id),
+    owners: scopeOwners.filter((o) => visibleOwnerIds.has(o.id)),
+    ownerships: (propertyOwnersResult.data ?? []).map((r) => ({
+      propertyId: r.property_id as string,
+      ownerId: r.owner_id as string,
+    })),
+  });
+  const unitProperty = new Map(allUnits.map((u) => [u.id, u.property_id]));
+  const leaseProperty = new Map(
+    (leasesResult.data ?? []).map((l) => [l.id, unitProperty.get(l.unit_id)]),
+  );
+  const ticketProperty = new Map((maintenanceResult.data ?? []).map((m) => [m.id, m.property_id]));
+  const scopedInvoiceRows = (invoicesResult.data ?? []).filter((i) =>
+    inScope(scope, leaseProperty.get(i.lease_id)),
+  );
+  const scopedInvoiceIds = new Set(scopedInvoiceRows.map((i) => i.id));
+  const rentRowsAll = rentSchedulesResult.data.filter((r) =>
+    inScope(scope, leaseProperty.get(r.lease_id)),
+  );
   // Rent income = received against each month's rent, part-payments included (lib/rentCollection.ts),
   // the same definition the dashboard and accounting overview use.
   const firstMonthIso = `${monthKeys[0]}-01`;
   const paidByLeasePeriod = await loadPaidCentsByLeasePeriod(supabase, {
+    orgIds: orgs,
     fromPeriod: earliestPeriodNeeded(
       rentRowsAll,
       firstMonthIso < yearStart ? firstMonthIso : yearStart,
@@ -480,6 +623,7 @@ async function loadData(): Promise<ReportsData> {
   const expenseByMonth = new Map(monthKeys.map((k) => [k, 0]));
   for (const row of expensesResult.data ?? []) {
     if (row.status !== 'recorded' && row.status !== 'reimbursed') continue;
+    if (!inScope(scope, row.property_id)) continue;
     const key = southAfricanDateOf(row.created_at).slice(0, 7);
     if (expenseByMonth.has(key))
       expenseByMonth.set(key, (expenseByMonth.get(key) ?? 0) + Number(row.amount));
@@ -490,8 +634,8 @@ async function loadData(): Promise<ReportsData> {
     expense: expenseByMonth.get(k) ?? 0,
   }));
 
-  const properties = propertiesResult.data ?? [];
-  const units = unitsResult.data ?? [];
+  const properties = allProperties.filter((p) => inScope(scope, p.id));
+  const units = allUnits.filter((u) => u.status !== 'archived' && inScope(scope, u.property_id));
   const occupancy = properties.map((p) => {
     const propertyUnits = units.filter((u) => u.property_id === p.id);
     const occupied = propertyUnits.filter((u) => u.status === 'occupied').length;
@@ -502,13 +646,15 @@ async function loadData(): Promise<ReportsData> {
     };
   });
 
-  const rentRows = rentSchedulesResult.data ?? [];
+  const rentRows = rentRowsAll;
   const rentStatusCounts = RENT_SCHEDULE_STATUSES.map((s) => ({
     label: s,
     value: rentRows.filter((r) => r.status === s).length,
   }));
 
-  const maintenanceRows = maintenanceResult.data ?? [];
+  const maintenanceRows = (maintenanceResult.data ?? []).filter((m) =>
+    inScope(scope, m.property_id),
+  );
   const maintenanceStatusCounts = MAINTENANCE_STATUSES.map((s) => ({
     label: s.replace('_', ' '),
     value: maintenanceRows.filter((m) => m.status === s).length,
@@ -525,37 +671,45 @@ async function loadData(): Promise<ReportsData> {
 
   const maintenanceSpendYtd = (vendorBillsResult.data ?? [])
     .filter((b) => b.status === 'paid')
+    .filter((b) =>
+      inScope(scope, b.maintenance_ticket_id ? ticketProperty.get(b.maintenance_ticket_id) : null),
+    )
     .reduce((sum, b) => sum + Number(b.amount), 0);
 
   // Web financials V1 pass, part 2 (WORKLOG.md this date): the one authoritative financial
-  // summary, same source Dashboard's own FinancialOverviewSection uses -- current month, portfolio-
-  // wide (Reports has no property filter of its own).
+  // summary, same source and same scope rule as Dashboard's own FinancialOverviewSection (TD-101:
+  // lib/financialOverview.ts loadScopedFinancialOverview) -- current month.
   const session = await resolvePortalSession();
-  const activeOrgId = session?.organizations.find((m) => m.status === 'active')?.orgId;
   const { month: summaryMonth, monthLabel: financialOverviewMonthLabel } = resolveSummaryMonth(
     resolvePeriodRange('this_month', {}, southAfricanNow()),
   );
-  const financialOverview = activeOrgId
-    ? await loadPortfolioFinancialOverview(supabase, activeOrgId, summaryMonth)
-    : null;
+  const { summary: financialOverview, ...financialOverviewContext } =
+    await loadScopedFinancialOverview(supabase, {
+      month: summaryMonth,
+      propertyIds: scope.propertyIds,
+      portfolioOrgIds: (session?.organizations ?? [])
+        .filter((m) => m.status === 'active' && m.orgStatus !== 'archived')
+        .map((m) => m.orgId),
+      attribution: ownershipAttributionFor({
+        appliedOwner: scope.appliedOwner,
+        propertyIds: scope.propertyIds,
+        owners: scopeOwners.filter((o) => visibleOwnerIds.has(o.id)),
+        ownerships: (propertyOwnersResult.data ?? []).map((r) => ({
+          propertyId: r.property_id as string,
+          ownerId: r.owner_id as string,
+          pct: r.ownership_pct as number | string | null,
+        })),
+      }),
+      scopeLabel: scope.label,
+    });
 
   // Monthly performance (last 12 months). Received = invoice payments by payment date (not reversed);
   // outstanding = issued invoices for periods up to the month end, less payments made by then; occupancy =
   // units under a lease (any status but draft) covering the month end.
-  const leases = (leasesResult.data ?? []) as {
-    unit_id: string;
-    start_date: string;
-    end_date: string | null;
-    status: string;
-  }[];
-  const invoices = (
-    (invoicesResult.data ?? []) as {
-      id: string;
-      amount: number;
-      period: string;
-      voided_at: string | null;
-    }[]
-  ).filter((i) => !i.voided_at);
+  const leases = (leasesResult.data ?? []).filter((l) =>
+    inScope(scope, unitProperty.get(l.unit_id)),
+  );
+  const invoices = scopedInvoiceRows.filter((i) => !i.voided_at);
   const invoicePayments = (
     (invoicePaymentsResult.data ?? []) as {
       invoice_id: string;
@@ -563,7 +717,7 @@ async function loadData(): Promise<ReportsData> {
       paid_at: string;
       reversed_at: string | null;
     }[]
-  ).filter((p) => !p.reversed_at);
+  ).filter((p) => !p.reversed_at && scopedInvoiceIds.has(p.invoice_id));
   const today = southAfricanToday();
   const monthly: MonthlyRow[] = monthKeys.map((k) => {
     const [y, m] = k.split('-').map(Number) as [number, number];
@@ -620,5 +774,15 @@ async function loadData(): Promise<ReportsData> {
     stats: { revenueYtd, avgOccupancyPct, collectionRatePct, maintenanceSpendYtd },
     financialOverview,
     financialOverviewMonthLabel,
+    financialOverviewContext,
+    scope: {
+      label: scope.label,
+      sharedInScope: scope.sharedInScope,
+      selectedOwner: scope.appliedOwner,
+      selectedPropertyId: selection.propertyId ?? '',
+      // Only entities with a share in a property this member can see (owners are org-wide by RLS).
+      ownerOptions: scopeOwners.filter((o) => visibleOwnerIds.has(o.id)),
+      propertyOptions: allProperties.map((p) => ({ id: p.id, nickname: p.nickname })),
+    },
   };
 }

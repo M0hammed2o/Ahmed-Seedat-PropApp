@@ -25,10 +25,12 @@ export const colorLight = {
   accent: '#106ADD',
   accentContrast: '#FFFFFF',
   accentSoft: '#E6F1FF',
-  statusPaid: '#169860',
+  // WCAG AA (4.5:1 on white) for status text: #169860 measured 3.7:1 (axe, 2026-12-07).
+  statusPaid: '#0E7A4B',
   statusUnpaid: '#656E7A',
   statusOverdue: '#E2212F',
-  statusNeedsReview: '#E79C27',
+  // WCAG AA (4.5:1 on white): #E79C27 measured 2.3:1 (axe, 2026-12-07).
+  statusNeedsReview: '#A15C00',
   statusProcessing: '#0095CA',
   statusDisputed: '#966CD7',
   statusVoid: '#656E7A',

@@ -25,7 +25,11 @@ export function PageHeader({
           </p>
         ) : null}
       </div>
-      {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+      {actions ? (
+        // max-w-full + min-w-0 (not shrink-0): on a phone the actions take their own line and WRAP
+        // instead of pushing the page sideways (accounting overflowed by 59 px at 390 px wide).
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>
+      ) : null}
     </div>
   );
 }

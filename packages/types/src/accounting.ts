@@ -153,7 +153,8 @@ export interface Invoice {
   // Overnight V1 completion pass, Part B (migration 20260101000152): 'rent_schedule' invoices are
   // unchanged, produced only by invoice_rent_schedule(); 'manual' invoices are the new one-off
   // tenant-charge path (utilities, parking, repairs, etc.), never touching rent_schedules.
-  source: 'rent_schedule' | 'manual';
+  /** 'opening_balance' (migration 239): brought forward by an accounting cutover. */
+  source: 'rent_schedule' | 'manual' | 'opening_balance';
   description: string | null;
   notes: string | null;
   reference: string | null;

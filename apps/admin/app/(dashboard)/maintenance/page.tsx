@@ -5,6 +5,7 @@ import { AdminMetricCard } from '@/components/ui/AdminMetricCard';
 import { Button } from '@/components/ui/Button';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { getServerSupabaseClient } from '@/lib/supabase/server';
+import { visibleOrgIds } from '@/lib/activeOrg';
 import { mapMaintenanceTicketRow } from '@/lib/operations';
 import { ADMIN_DEMO_MODE } from '@/lib/demoMode';
 
@@ -81,9 +82,12 @@ export default async function MaintenancePage() {
 
 async function loadTickets(): Promise<MaintenanceTicket[]> {
   const supabase = await getServerSupabaseClient();
+  // Explicit org scope (lib/activeOrg.ts): same rows as RLS alone, without scanning every organisation.
+  const orgs = await visibleOrgIds();
   const { data, error } = await supabase
     .from('maintenance_tickets')
     .select('*')
+    .in('org_id', orgs)
     .order('created_at', { ascending: false });
   if (error) throw new Error(`Failed to load maintenance tickets: ${error.message}`);
   return (data ?? []).map(mapMaintenanceTicketRow);
@@ -94,7 +98,8 @@ async function loadTickets(): Promise<MaintenanceTicket[]> {
 // showing real unit labels here costs one extra round trip, not N.
 async function loadUnitLabels(): Promise<Map<string, string>> {
   const supabase = await getServerSupabaseClient();
-  const { data, error } = await supabase.from('units').select('id, unit_label');
+  const orgs = await visibleOrgIds();
+  const { data, error } = await supabase.from('units').select('id, unit_label').in('org_id', orgs);
   if (error) throw new Error(`Failed to load units: ${error.message}`);
   return new Map((data ?? []).map((u) => [u.id, u.unit_label]));
 }

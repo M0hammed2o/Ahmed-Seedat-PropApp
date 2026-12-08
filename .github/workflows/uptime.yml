@@ -1,0 +1,37 @@
+name: Uptime
+
+# Phase 0 (TD-82, 2026-11-01): an external check of production every 15 minutes. GET /api/health is
+# 200 when the app serves and its database answers, 503 otherwise. A failed run is GitHub's own
+# failure notification (e-mailed to whoever last changed this schedule) -- no new vendor, and free
+# Actions minutes because the repository is public. Scheduled workflows run only from the default
+# branch, so this starts once merged to main (after /api/health is deployed).
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  production-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: GET https://proplyst.co.za/api/health (3 attempts, 20 s apart)
+        run: |
+          for attempt in 1 2 3; do
+            code=$(curl -sS -o health.json -w '%{http_code}' --max-time 20 https://proplyst.co.za/api/health) || code=000
+            if [ "$code" = "200" ]; then
+              cat health.json
+              exit 0
+            fi
+            echo "attempt $attempt: HTTP $code"
+            sleep 20
+          done
+          cat health.json 2>/dev/null || true
+          echo "::error::Production health check failed 3 times (last HTTP $code)"
+          exit 1

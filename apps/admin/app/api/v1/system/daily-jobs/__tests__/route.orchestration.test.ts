@@ -16,6 +16,7 @@ process.env.SUPABASE_SERVICE_ROLE_KEY =
 let callOrder: string[] = [];
 let subscriptionsShouldFail = false;
 let staleCheckoutsShouldFail = false;
+let cemeteryReservationsShouldFail = false;
 let rentSchedulesShouldFail = false;
 let portfolioIntelligenceShouldFail = false;
 
@@ -29,6 +30,12 @@ vi.mock('@/lib/systemJobs', () => ({
     callOrder.push('staleCheckouts');
     if (staleCheckoutsShouldFail) throw new Error('simulated staleCheckouts failure');
     return { expired: 0 };
+  }),
+  // Job 1c (TD-83, migration 189), added 2026-11-01.
+  runCemeteryReservationExpiryJob: vi.fn(async () => {
+    callOrder.push('cemeteryReservations');
+    if (cemeteryReservationsShouldFail) throw new Error('simulated cemeteryReservations failure');
+    return { expired: 0, held: 0, needsReview: 0 };
   }),
   runRentScheduleJob: vi.fn(async () => {
     callOrder.push('rentSchedules');
@@ -77,9 +84,71 @@ vi.mock('@/lib/smartUtility/jobs', () => ({
   jobFailed: vi.fn(() => false),
 }));
 
+// Cemetery operations job (migrations 193+): mocked for the same reason -- unmocked it billed and ran the outbox against
+// whatever the local database held, so this test's timing depended on unrelated data.
+vi.mock('@/lib/conversationRetention', () => ({
+  runConversationRetentionJob: vi.fn(async () => {
+    callOrder.push('conversationRetention');
+    return { organisations: 0, detail: [] };
+  }),
+}));
+vi.mock('@/lib/municipal/jobs', () => ({
+  runMunicipalDailyJob: vi.fn(async () => {
+    callOrder.push('municipalReconciliation');
+    return { failed: 0 };
+  }),
+}));
+
+/**
+ * The daily run is phased (route.ts, 2026-11-23): phase 1 serial, three concurrent lanes, then
+ * portfolioIntelligence. Only the orderings the jobs depend on are asserted -- the interleaving of
+ * independent lanes is deliberately unspecified.
+ */
+function expectPhasedOrder(order: string[]) {
+  const at = (name: string) => {
+    const i = order.indexOf(name);
+    expect(i, `${name} ran`).toBeGreaterThanOrEqual(0);
+    return i;
+  };
+  expect(order.slice(0, 2)).toEqual(['subscriptions', 'staleCheckouts']);
+  const lane = (names: string[]) =>
+    names.slice(1).forEach((n, k) => expect(at(n)).toBeGreaterThan(at(names[k]!)));
+  lane([
+    'rentSchedules',
+    'compliance',
+    'paymentAndLeaseReminders',
+    'ownerMonthlySummary',
+    'conversationRetention',
+  ]);
+  lane(['cemeteryReservations', 'cemeteryOperations']);
+  lane(['smartUtility', 'municipalReconciliation']);
+  expect(order[order.length - 1]).toBe('portfolioIntelligence');
+  expect(new Set(order).size).toBe(order.length); // each job exactly once
+}
+
+vi.mock('@/lib/cemetery/jobs', () => ({
+  runCemeteryDailyJob: vi.fn(async () => {
+    callOrder.push('cemeteryOperations');
+    return {
+      organisations: 0,
+      maintenanceInvoices: 0,
+      remindersQueued: 0,
+      outbox: null,
+      failures: [],
+    };
+  }),
+}));
+
 vi.mock('@/lib/audit', () => ({
   writeAuditEvent: vi.fn(async () => {}),
 }));
+
+// Phase 0 error tracking (TD-82): a failed job is captured. Mocked so this file stays database-free
+// and can assert exactly which jobs were reported.
+const { captureServerError } = vi.hoisted(() => ({
+  captureServerError: vi.fn(async (_err: unknown, _ctx: unknown) => {}),
+}));
+vi.mock('@/lib/errorTracking', () => ({ captureServerError }));
 
 const { POST } = await import('../route');
 const ROUTE_URL = 'http://localhost/api/v1/system/daily-jobs';
@@ -96,6 +165,7 @@ describe('POST /api/v1/system/daily-jobs (orchestration, mocked systemJobs)', ()
     callOrder = [];
     subscriptionsShouldFail = false;
     staleCheckoutsShouldFail = false;
+    cemeteryReservationsShouldFail = false;
     rentSchedulesShouldFail = false;
     portfolioIntelligenceShouldFail = false;
   });
@@ -103,18 +173,9 @@ describe('POST /api/v1/system/daily-jobs (orchestration, mocked systemJobs)', ()
     vi.clearAllMocks();
   });
 
-  it('runs subscriptions, then staleCheckouts, then rentSchedules, then compliance, then paymentAndLeaseReminders, then ownerMonthlySummary, then portfolioIntelligence, in that exact deterministic order', async () => {
+  it('runs phase 1 first, keeps each lane in order, and portfolioIntelligence last', async () => {
     await POST(cronRequest());
-    expect(callOrder).toEqual([
-      'subscriptions',
-      'staleCheckouts',
-      'rentSchedules',
-      'compliance',
-      'paymentAndLeaseReminders',
-      'ownerMonthlySummary',
-      'portfolioIntelligence',
-      'smartUtility',
-    ]);
+    expectPhasedOrder(callOrder);
   });
 
   it('returns a structured result including every job, with 200 when all succeed', async () => {
@@ -124,11 +185,13 @@ describe('POST /api/v1/system/daily-jobs (orchestration, mocked systemJobs)', ()
     expect(body.success).toBe(true);
     expect(body.jobs.subscriptions.success).toBe(true);
     expect(body.jobs.staleCheckouts.success).toBe(true);
+    expect(body.jobs.cemeteryReservations.success).toBe(true);
     expect(body.jobs.rentSchedules.success).toBe(true);
     expect(body.jobs.compliance.success).toBe(true);
     expect(body.jobs.paymentAndLeaseReminders.success).toBe(true);
     expect(body.jobs.ownerMonthlySummary.success).toBe(true);
     expect(body.jobs.portfolioIntelligence.success).toBe(true);
+    expect(captureServerError).not.toHaveBeenCalled();
     expect(typeof body.jobs.subscriptions.durationMs).toBe('number');
     expect(typeof body.jobs.staleCheckouts.durationMs).toBe('number');
     expect(typeof body.jobs.rentSchedules.durationMs).toBe('number');
@@ -153,16 +216,7 @@ describe('POST /api/v1/system/daily-jobs (orchestration, mocked systemJobs)', ()
     expect(body.jobs.paymentAndLeaseReminders.success).toBe(true);
     expect(body.jobs.ownerMonthlySummary.success).toBe(true);
     expect(body.jobs.portfolioIntelligence.success).toBe(true);
-    expect(callOrder).toEqual([
-      'subscriptions',
-      'staleCheckouts',
-      'rentSchedules',
-      'compliance',
-      'paymentAndLeaseReminders',
-      'ownerMonthlySummary',
-      'portfolioIntelligence',
-      'smartUtility',
-    ]);
+    expectPhasedOrder(callOrder);
   });
 
   it('a rentSchedules-job failure is isolated -- subscriptions still reports success, compliance/paymentAndLeaseReminders/ownerMonthlySummary/portfolioIntelligence still run, overall response reports failure', async () => {
@@ -194,6 +248,24 @@ describe('POST /api/v1/system/daily-jobs (orchestration, mocked systemJobs)', ()
     expect(body.jobs.ownerMonthlySummary.success).toBe(true);
     expect(body.jobs.portfolioIntelligence.success).toBe(false);
     expect(typeof body.jobs.portfolioIntelligence.error).toBe('string');
+  });
+
+  it('a cemetery reservation expiry failure is isolated, reported as a tracked error, and fails the run', async () => {
+    cemeteryReservationsShouldFail = true;
+    const response = await POST(cronRequest());
+    expect(response.status).toBe(500);
+    const body = await response.json();
+    expect(body.jobs.cemeteryReservations.success).toBe(false);
+    expect(body.jobs.cemeteryReservations.error).toContain(
+      'simulated cemeteryReservations failure',
+    );
+    expect(body.jobs.rentSchedules.success).toBe(true);
+    expect(body.jobs.smartUtility.success).toBe(true);
+    expect(captureServerError).toHaveBeenCalledTimes(1);
+    expect(captureServerError).toHaveBeenCalledWith(expect.any(Error), {
+      source: 'job',
+      route: 'daily-jobs/cemeteryReservations',
+    });
   });
 
   it('never returns HTTP 200 when any job failed', async () => {

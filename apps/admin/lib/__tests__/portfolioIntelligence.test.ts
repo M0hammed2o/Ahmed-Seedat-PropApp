@@ -510,14 +510,16 @@ describeIfSupabase('reconcilePortfolioInsights (real local Supabase integration)
       .select('id')
       .single();
 
-    const issue = async (invoiceNumber: string, amount: number) => {
+    // Two different past periods: since migration 187 a rent schedule (lease + due date) can carry
+    // only one active rent invoice, so the fixture no longer puts both invoices on 2026-01-01.
+    const issue = async (invoiceNumber: string, amount: number, period: string) => {
       const { data, error } = await serviceClient
         .from('invoices')
         .insert({
           org_id: orgId,
           lease_id: leaseId,
           tenant_id: tenant!.id,
-          period: '2026-01-01', // safely in the past, so it is unambiguously past due
+          period, // safely in the past, so it is unambiguously past due
           amount,
           status: 'issued',
           issued_at: new Date().toISOString(),
@@ -530,8 +532,8 @@ describeIfSupabase('reconcilePortfolioInsights (real local Supabase integration)
       return data!.id as string;
     };
 
-    const settledId = await issue(`PI-SETTLED-${Date.now()}`, 5000);
-    const partialId = await issue(`PI-PARTIAL-${Date.now()}`, 5000);
+    const settledId = await issue(`PI-SETTLED-${Date.now()}`, 5000, '2026-01-01');
+    const partialId = await issue(`PI-PARTIAL-${Date.now()}`, 5000, '2026-02-01');
 
     await serviceClient.from('invoice_payments').insert([
       {

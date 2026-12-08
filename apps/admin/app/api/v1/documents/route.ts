@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
+import { MAX_UPLOAD_FILE_BYTES, oversizedUploadResponse } from '@/lib/uploadLimits';
 import { documentUploadMetadataSchema } from '@propvault/validation';
 import { ALLOWED_MIME_TYPES } from '@propvault/types';
 import { getServerSupabaseClient } from '@/lib/supabase/server';
@@ -10,7 +11,7 @@ import { scanUpload } from '@/lib/uploadScan';
 import { removeProtectedObjects, storeScannedUpload } from '@/lib/protectedStorage';
 import { safeErrorMessage } from '@/lib/safeError';
 
-const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25MB, matches the storage bucket's own file_size_limit
+const MAX_FILE_SIZE_BYTES = MAX_UPLOAD_FILE_BYTES; // TD-116: what Next delivers through proxy.ts (bucket allows 25 MB)
 
 /**
  * GET/POST /api/v1/documents (API_SPEC.md §7, TASKS.md M11/M20). First real implementation --
@@ -96,6 +97,8 @@ export async function POST(request: NextRequest) {
 
   let form: FormData;
   try {
+    const oversized = oversizedUploadResponse(request);
+    if (oversized) return oversized;
     form = await request.formData();
   } catch {
     return NextResponse.json(
@@ -121,7 +124,7 @@ export async function POST(request: NextRequest) {
   }
   if (file.size > MAX_FILE_SIZE_BYTES) {
     return NextResponse.json(
-      { error: { code: 'file_too_large', message: 'File must be 25MB or smaller.' } },
+      { error: { code: 'file_too_large', message: 'File must be 10 MB or smaller.' } },
       { status: 400 },
     );
   }

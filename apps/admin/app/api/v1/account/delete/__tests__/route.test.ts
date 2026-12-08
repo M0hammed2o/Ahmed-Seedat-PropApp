@@ -91,6 +91,14 @@ describe('POST /api/v1/account/delete', () => {
 
     expect(mockUpdateUserById).toHaveBeenCalledWith(CALLER, expect.anything());
     expect(mockRpc).toHaveBeenCalledWith('purge_deleted_account_auth_pii', { p_user_id: CALLER });
+    // TD-92 (migration 228): conversation content is redacted for the caller only, after step 4.
+    expect(mockRpc).toHaveBeenCalledWith('anonymise_deleted_account_conversations', {
+      p_user_id: CALLER,
+    });
+    const rpcNames = mockRpc.mock.calls.map((c: unknown[]) => c[0]);
+    expect(rpcNames.indexOf('anonymise_deleted_account_conversations')).toBeGreaterThan(
+      rpcNames.indexOf('purge_deleted_account_auth_pii'),
+    );
     const memberUpdate = tablesTouched.find((t) => t.table === 'organization_members');
     expect(memberUpdate?.filterValue).toBe(CALLER);
   });
@@ -138,14 +146,15 @@ describe('POST /api/v1/account/delete', () => {
       order.push('anonymise');
       return { data: {}, error: null };
     });
-    mockRpc.mockImplementation(async () => {
-      order.push('purge');
+    mockRpc.mockImplementation((async (name: string) => {
+      order.push(name === 'purge_deleted_account_auth_pii' ? 'purge' : name);
       return { data: { identities_removed: 1 }, error: null };
-    });
+    }) as never);
 
     await POST();
 
-    expect(order).toEqual(['anonymise', 'purge']);
+    // Both database steps share the same guard, so both must follow the anonymisation.
+    expect(order).toEqual(['anonymise', 'purge', 'anonymise_deleted_account_conversations']);
   });
 
   it('reports a failure to purge instead of claiming the account was deleted', async () => {
@@ -163,12 +172,13 @@ describe('POST /api/v1/account/delete', () => {
     // By the time the purge runs the account is already banned, so a caller whose access token has
     // expired can never retry. A transient blip must not be what strands an email address.
     let calls = 0;
-    mockRpc.mockImplementation(async () => {
+    mockRpc.mockImplementation((async (name: string) => {
+      if (name !== 'purge_deleted_account_auth_pii') return { data: { tenants: 0 }, error: null };
       calls += 1;
       return calls < 3
         ? { data: null, error: { message: 'transient' } }
         : { data: { identities_removed: 2 }, error: null };
-    });
+    }) as never);
 
     const res = await POST();
     const body = await res.json();
@@ -176,6 +186,28 @@ describe('POST /api/v1/account/delete', () => {
     expect(calls).toBe(3);
     expect(res.status).toBe(200);
     expect(body.deleted).toBe(true);
+  });
+
+  it('reports a conversation-redaction failure instead of claiming completion, and leaves a record (TD-92)', async () => {
+    mockRpc.mockImplementation((async (name: string) =>
+      name === 'purge_deleted_account_auth_pii'
+        ? { data: { identities_removed: 1 }, error: null }
+        : { data: null, error: { message: 'down' } }) as never);
+
+    const res = await POST();
+    const body = await res.json();
+
+    expect(res.status).toBe(500);
+    expect(body).not.toHaveProperty('deleted');
+    expect(
+      mockRpc.mock.calls.filter(
+        (c: unknown[]) => c[0] === 'anonymise_deleted_account_conversations',
+      ),
+    ).toHaveLength(3);
+    expect(mockWriteAuditEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ action: 'account_deletion_conversations_incomplete' }),
+    );
   });
 
   it('leaves a findable record when the purge never succeeds, so it can be completed by hand', async () => {

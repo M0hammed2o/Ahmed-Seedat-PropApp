@@ -37,7 +37,7 @@ export async function POST(_request: NextRequest, { params }: RouteParams) {
   if (!(await canWriteUtilities(auth.supabase, property.org_id, property.id))) return forbidden();
   if (!auth.user.email) return jsonError(409, 'no_email', 'Your account has no email address.');
   const service = getServiceRoleClient();
-  const limited = await rateLimitOrRespond(service, `municipal-test-send:${auth.user.id}`, 5, 3600);
+  const limited = await rateLimitOrRespond(`municipal-test-send:${auth.user.id}`, 5, 3600);
   if (limited) return limited;
   try {
     const p = await buildPreview(service, property.id, null);

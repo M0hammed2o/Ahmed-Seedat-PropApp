@@ -9,6 +9,7 @@ import { BillingSection } from './BillingSection';
 import { HybridSection } from './HybridSection';
 import { IntegrationsSection } from './IntegrationsSection';
 import { MetersSection } from './MetersSection';
+import { MunicipalSection } from './MunicipalSection';
 import { StatementsSection } from './StatementsSection';
 import { SubmissionsSection } from './SubmissionsSection';
 import {
@@ -405,6 +406,7 @@ export function SmartUtilityPanel({
       <SubmissionsSection data={data} canManage={canManage} onChanged={() => void load()} />
       <BillingSection data={data} canManage={canManage} />
       <StatementsSection data={data} canManage={canManage} />
+      <MunicipalSection propertyId={data.property.id} />
     </div>
   );
 }

@@ -39,6 +39,12 @@ export type EmailTemplateName =
   | 'plan_downgrade_scheduled'
   | 'subscription_cancelled'
   | 'subscription_reactivated'
+  // TD-112 (migration 244): an approved offline arrangement ends, is suspended after its grace period, or (approved
+  // trial) is about to end. Worded for a customer who does not pay by card: no "update your card" or "choose a plan"
+  // call to action, because card checkout is refused while an arrangement governs billing. Transactional (ungated).
+  | 'offline_arrangement_ended'
+  | 'offline_arrangement_suspended'
+  | 'offline_trial_ending'
   // WhatsApp V1 completion pass, Phase F (WORKLOG.md this date): the OTP delivery channel for
   // phone-verification challenges (migration 20260101000106's request_phone_verification()).
   // WhatsApp itself would need a Meta Authentication-category template (distinct from the 8
@@ -68,6 +74,9 @@ export type EmailTemplateName =
   // municipal meter-reading pack, sent to an owner-authorised recipient. Transactional (ungated):
   // the owner explicitly configured and approved this send. The pack's CSV/PDF travel as `files`.
   | 'municipal_meter_reading_report'
+  // Municipal reconciliation (migration 223): an owner-APPROVED dispute/correction request, sent only
+  // when a person presses Submit, to the property's authorised municipal recipients. Ungated.
+  | 'municipal_dispute'
   // Hybrid utilities (docs/HYBRID_UTILITIES_ARCHITECTURE.md §F): an APPROVED tenant utility statement, sent only
   // when SMART_UTILITY_TENANT_STATEMENTS_ENABLED=true and a staff member presses Send. PDF travels as `files`.
   | 'utility_statement_ready';
@@ -97,6 +106,12 @@ const TEMPLATE_CATEGORY: Partial<Record<EmailTemplateName, 'maintenance' | 'comp
 };
 
 const TEMPLATE_SUBJECTS: Record<EmailTemplateName, (vars: Record<string, unknown>) => string> = {
+  offline_arrangement_ended: (v) =>
+    `Your ${branding.productName} arrangement has ended — ${v.legalName ?? 'your organisation'}`,
+  offline_arrangement_suspended: (v) =>
+    `Your ${branding.productName} access has been suspended — ${v.legalName ?? 'your organisation'}`,
+  offline_trial_ending: (v) =>
+    `Your approved ${branding.productName} trial ends soon — ${v.legalName ?? 'your organisation'}`,
   invoice_issued: (v) => `Invoice for ${v.propertyAddress ?? 'your rental'}`,
   payment_recorded: (v) => `Payment received — ${v.propertyAddress ?? 'your rental'}`,
   owner_statement_ready: (v) => `Your owner statement for ${v.period ?? 'this period'} is ready`,
@@ -148,6 +163,7 @@ const TEMPLATE_SUBJECTS: Record<EmailTemplateName, (vars: Record<string, unknown
     `An update on your application for ${v.propertyLabel ?? 'your rental'}`,
   lease_ready: (v) => `Your lease for ${v.propertyLabel ?? 'your rental'} is ready`,
   municipal_meter_reading_report: (v) => String(v.subject ?? 'Meter readings'),
+  municipal_dispute: (v) => String(v.subject ?? 'Account query'),
   utility_statement_ready: (v) =>
     `Your utility statement for ${v.period ?? 'this period'} — ${v.propertyLabel ?? 'your rental'}`,
 };
@@ -157,6 +173,12 @@ const TEMPLATE_SUBJECTS: Record<EmailTemplateName, (vars: Record<string, unknown
 // this pass for the 14 pre-existing templates; the 5 new ones follow the exact same
 // vars-in/string-out shape.
 const TEMPLATE_BODY: Record<EmailTemplateName, (vars: Record<string, unknown>) => string> = {
+  offline_arrangement_ended: (v) =>
+    `The approved ${branding.productName} arrangement for ${v.legalName ?? 'your organisation'} ended on ${v.endsOn ?? 'its end date'}. Full access continues${v.graceUntil ? ` until ${v.graceUntil}` : ' for 7 days'}. To renew, contact ${branding.productName} at ${branding.supportEmail}. No card payment is needed.`,
+  offline_arrangement_suspended: (v) =>
+    `Access for ${v.legalName ?? 'your organisation'} has been suspended because its approved ${branding.productName} arrangement ended on ${v.endsOn ?? 'its end date'} and was not renewed. Your records are kept. Contact ${branding.productName} at ${branding.supportEmail} to renew and restore access.`,
+  offline_trial_ending: (v) =>
+    `The approved ${branding.productName} trial for ${v.legalName ?? 'your organisation'} ends on ${v.trialEndsAt ?? 'soon'}. To continue without interruption, contact ${branding.productName} at ${branding.supportEmail} to arrange billing.`,
   invoice_issued: (v) =>
     `A new invoice is ready for ${v.propertyAddress ?? 'your rental'}. Sign in to ${branding.productName} to view and pay it.`,
   payment_recorded: (v) =>
@@ -230,6 +252,11 @@ Sent on behalf of ${v.preparedFor ?? 'the property owner'} via ${branding.produc
           '',
           `Sent on behalf of ${v.preparedFor ?? 'the property owner'} via ${branding.productName}.`,
         ].join('\n'),
+  municipal_dispute: (v) =>
+    `${String(v.bodyText ?? '')}
+
+—
+Sent on behalf of ${v.preparedFor ?? 'the account holder'} via ${branding.productName}.`,
   utility_statement_ready: (v) =>
     [
       `Your utility statement for ${v.propertyLabel ?? 'your rental'} (${v.period ?? 'this period'}) is attached as a PDF.`,
@@ -254,6 +281,32 @@ const TEMPLATE_HTML_CONTENT: Record<
   EmailTemplateName,
   (vars: Record<string, unknown>, appUrl: string) => EmailContent
 > = {
+  offline_arrangement_ended: (v) => ({
+    eyebrow: 'Arrangement ended',
+    heading: `Your ${branding.productName} arrangement has ended`,
+    intro: `The approved arrangement for ${v.legalName ?? 'your organisation'} ended on ${v.endsOn ?? 'its end date'}.`,
+    paragraphs: [
+      `Full access continues${v.graceUntil ? ` until ${v.graceUntil}` : ' for 7 days'}. To renew, contact ${branding.productName} at ${branding.supportEmail}.`,
+      'No card payment is needed.',
+    ],
+  }),
+  offline_arrangement_suspended: (v) => ({
+    eyebrow: 'Account access',
+    heading: `Your ${branding.productName} access has been suspended`,
+    intro: `Access for ${v.legalName ?? 'your organisation'} has been suspended because its approved arrangement ended on ${v.endsOn ?? 'its end date'} and was not renewed.`,
+    paragraphs: [
+      'Your records are kept.',
+      `Contact ${branding.productName} at ${branding.supportEmail} to renew and restore access.`,
+    ],
+  }),
+  offline_trial_ending: (v) => ({
+    eyebrow: 'Trial ending',
+    heading: 'Your approved trial ends soon',
+    intro: `The approved ${branding.productName} trial for ${v.legalName ?? 'your organisation'} ends on ${v.trialEndsAt ?? 'soon'}.`,
+    paragraphs: [
+      `To continue without interruption, contact ${branding.productName} at ${branding.supportEmail} to arrange billing.`,
+    ],
+  }),
   invoice_issued: (v, appUrl) => ({
     eyebrow: 'Rent invoice',
     heading: `Invoice for ${v.propertyAddress ?? 'your rental'}`,
@@ -520,6 +573,22 @@ const TEMPLATE_HTML_CONTENT: Record<
     infoBox: {
       label: 'Sent on behalf of',
       text: `${v.preparedFor ?? 'the property owner'} via ${branding.productName}`,
+    },
+  }),
+  municipal_dispute: (v, _appUrl) => ({
+    eyebrow: 'Account query',
+    heading: String(v.subject ?? 'Account query'),
+    intro:
+      String(v.bodyText ?? '')
+        .split('\n')
+        .find((l) => l.trim().length > 0) ?? '',
+    paragraphs: String(v.bodyText ?? '')
+      .split('\n')
+      .filter((l) => l.trim().length > 0)
+      .slice(1),
+    infoBox: {
+      label: 'Sent on behalf of',
+      text: `${v.preparedFor ?? 'the account holder'} via ${branding.productName}`,
     },
   }),
   utility_statement_ready: (v, _appUrl) => ({

@@ -28,12 +28,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     );
   }
 
-  const limited = await rateLimitOrRespond(
-    supabase,
-    `compliance-acknowledge:user:${user.id}`,
-    20,
-    60,
-  );
+  const limited = await rateLimitOrRespond(`compliance-acknowledge:user:${user.id}`, 20, 60);
   if (limited) return limited;
 
   let body: unknown;

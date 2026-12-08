@@ -179,12 +179,26 @@ describeIfSupabase('AI Assistant routes (real local Supabase integration)', () =
       amount: 5000,
       status: 'overdue',
     });
+    // The matching issued invoice: since AI-01 (audit 2026-11-21) the tenant assistant's balance comes
+    // from the invoice ledger, exactly like /my-payments -- a rent_schedules row alone is not a debt
+    // the tenant can see. Without this row the old assertion only passed because of that defect.
+    await adminFetch('/rest/v1/invoices', {
+      org_id: orgId,
+      lease_id: lease.id,
+      tenant_id: tenantRow.id,
+      period: '2026-01-01',
+      amount: 5000,
+      status: 'issued',
+      issued_at: new Date().toISOString(),
+      source: 'rent_schedule',
+    });
   });
 
   afterEach(async () => {
     mockAuthorizationHeader = null;
     // ai_messages.conversation_id cascades on delete -- deleting ai_conversations is sufficient.
     await adminDelete(`/rest/v1/ai_conversations?org_id=eq.${orgId}`);
+    await adminDelete(`/rest/v1/invoices?org_id=eq.${orgId}`);
     await adminDelete(`/rest/v1/rent_schedules?org_id=eq.${orgId}`);
     // lease_tenants has no org_id of its own -- deleting leases (next line) cascades to it.
     await adminDelete(`/rest/v1/leases?org_id=eq.${orgId}`);
@@ -222,7 +236,10 @@ describeIfSupabase('AI Assistant routes (real local Supabase integration)', () =
     );
     expect(msgResponse.status).toBe(201);
     const msgBody = await msgResponse.json();
-    expect(msgBody.message.content).toMatch(/1 lease is overdue/i);
+    // Staff now get the manager copilot (brief 2026-11-22), which names the tenant and the amount
+    // from rows read through the staff member's own RLS-bound client.
+    expect(msgBody.message.content).toMatch(/1 overdue rent payment/i);
+    expect(msgBody.message.content).toContain('Assistant Test Tenant');
     expect(msgBody.message.content).toContain('R5');
     expect(msgBody.message.stagedChanges).toBeNull();
   }, 20000);

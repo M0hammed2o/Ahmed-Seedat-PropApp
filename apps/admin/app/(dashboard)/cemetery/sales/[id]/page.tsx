@@ -17,6 +17,7 @@ import {
 } from '@/lib/cemetery/data';
 import { PAYMENT_METHOD_LABEL, formatDate, formatZar, tenureTerms } from '@/lib/cemetery/terms';
 import { UUID } from '@/lib/cemetery/http';
+import { SaleDocumentsSection } from '@/components/cemetery/documents/SaleDocumentsSection';
 
 export const dynamic = 'force-dynamic';
 
@@ -56,6 +57,19 @@ export default async function CemeterySalePage({ params, searchParams }: Props) 
     .select('id', { count: 'exact', head: true })
     .eq('sale_id', id);
   const hasBurial = (burialCount ?? 0) > 0;
+  // Linked ledger invoices and burial bookings for this sale (migrations 193/194).
+  const [{ data: saleInvoices }, { data: saleBookings }] = await Promise.all([
+    supabase
+      .from('cemetery_invoices')
+      .select('id, number, kind, status, issue_date, gross_total')
+      .eq('sale_id', id)
+      .order('issue_date', { ascending: false }),
+    supabase
+      .from('cemetery_burial_bookings')
+      .select('id, reference, status, starts_at, deceased_name, invoice_id')
+      .eq('sale_id', id)
+      .order('starts_at', { ascending: false }),
+  ]);
   const s = site as SiteRow;
   const c = cemetery as CemeteryRow;
   const p = purchaser as PurchaserRow;
@@ -235,6 +249,71 @@ export default async function CemeterySalePage({ params, searchParams }: Props) 
           <PaymentForm saleId={sale!.id} balance={sale!.balance} isDemo={sale!.is_demo} />
         </Panel>
       ) : null}
+
+      <Panel title="Invoices and burial bookings" className="print:hidden" bodyClassName="p-0">
+        {(saleInvoices ?? []).length === 0 && (saleBookings ?? []).length === 0 ? (
+          <p className="px-5 py-4 text-sm text-muted-foreground">
+            No ledger invoices or burial bookings for this {terms.saleLower} yet.{' '}
+            <Link href="/cemetery/calendar" className="text-primary hover:underline">
+              Book a burial
+            </Link>{' '}
+            ·{' '}
+            <Link href="/cemetery/finance" className="text-primary hover:underline">
+              Invoice from the finance screen
+            </Link>
+          </p>
+        ) : (
+          <ul className="divide-y divide-border text-sm">
+            {(saleInvoices ?? []).map((i) => (
+              <li key={i.id} className="flex flex-wrap justify-between gap-2 px-5 py-2.5">
+                <Link
+                  href={`/cemetery/finance/invoices/${i.id}`}
+                  className="font-medium text-primary hover:underline"
+                >
+                  {i.kind === 'credit_note' ? 'Credit note' : 'Invoice'} {i.number}
+                </Link>
+                <span className="tabular text-xs text-muted-foreground">
+                  {formatDate(i.issue_date)} · {formatZar(Number(i.gross_total), { cents: true })}
+                  {i.status === 'void' ? ' · void' : ''}
+                </span>
+              </li>
+            ))}
+            {(saleBookings ?? []).map((b) => (
+              <li key={b.id} className="flex flex-wrap justify-between gap-2 px-5 py-2.5">
+                <Link
+                  href="/cemetery/calendar"
+                  className="font-medium text-primary hover:underline"
+                >
+                  Burial booking {b.reference}
+                </Link>
+                <span className="text-xs text-muted-foreground">
+                  {b.deceased_name} · {formatDate(b.starts_at)} · {b.status}
+                  {b.invoice_id ? (
+                    <>
+                      {' · '}
+                      <Link
+                        href={`/cemetery/finance/invoices/${b.invoice_id}`}
+                        className="text-primary hover:underline"
+                      >
+                        fees invoice
+                      </Link>
+                    </>
+                  ) : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+
+      <SaleDocumentsSection
+        saleId={sale!.id}
+        holderId={sale!.holder_purchaser_id ?? sale!.purchaser_id}
+        canManage={ctx.canManage}
+        canRecordPayments={ctx.canRecordPayments}
+        userId={(await supabase.auth.getUser()).data.user?.id ?? null}
+        active={sale!.status === 'active'}
+      />
     </div>
   );
 }

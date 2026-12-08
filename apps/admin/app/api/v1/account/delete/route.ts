@@ -124,6 +124,40 @@ export async function POST() {
     );
   }
 
+  // 4b. Redact the CONTENT of the person's tenant WhatsApp conversations (migration 228; TD-92):
+  //     message bodies, media references, assistant context and phone numbers. Kept: that messages
+  //     existed (direction, intent, time), consent STOP/START records (evidence redacted), and every
+  //     financial, maintenance and audit record. Same guard as step 4, so it must run after it.
+  //     Idempotent, so it is retried like step 4.
+  let conversationsError: { message?: string } | null = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const { error } = await service.rpc('anonymise_deleted_account_conversations', {
+      p_user_id: userId,
+    });
+    conversationsError = error ?? null;
+    if (!conversationsError) break;
+  }
+  if (conversationsError) {
+    // Recoverable by an operator: public.anonymise_deleted_account_conversations(<user id>).
+    await writeAuditEvent(service, {
+      orgId: null,
+      actorUserId: null,
+      actorType: 'system',
+      action: 'account_deletion_conversations_incomplete',
+      entityType: 'user_account',
+      entityId: userId,
+    });
+    return NextResponse.json(
+      {
+        error: {
+          code: 'account_deletion_failed',
+          message: 'Could not remove stored conversation details.',
+        },
+      },
+      { status: 500 },
+    );
+  }
+
   // 5. Record that it happened. orgId is null: this is an identity-level action, not an org one.
   await writeAuditEvent(service, {
     orgId: null,

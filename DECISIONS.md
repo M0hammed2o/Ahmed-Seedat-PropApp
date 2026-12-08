@@ -775,3 +775,192 @@ organisation (`docs/CEMETERY_MANAGEMENT.md`).
   copy script is not reused as is.
 - **Live write testing on production is opt-in.** Default live checks are read-only plus a reserve-and-release; a full
   test sale (then cancelled) runs only with the owner's approval (`LIVE_TEST_SALE=1`).
+
+## 2026-11-01 — Phase 0 security and production reliability: decisions made autonomously
+
+The owner approved a focused Phase 0 (not the V2 feature roadmap). Choices made while implementing it:
+
+- **The organisation guard is an allow-list trigger, not a deny-list or column grants.** Signed-in users may change
+  only the 19 settings-form fields plus the org's own owner-statement percentages; every other column, including any
+  added later, is refused (42501). Column-level grants were rejected as the only layer: a later migration's
+  `grant all … to authenticated` (schema default privileges) would silently undo them. The service role, SECURITY
+  DEFINER billing functions and migrations are unaffected because their `current_user` is not `authenticated`.
+- **Three system billing functions are service-role only** (`expire_trials_and_suspend_overdue`,
+  `apply_due_scheduled_plan_changes`, `create_subscription_invoice_for_payment`): they had PostgreSQL's default PUBLIC
+  execute, and every real caller already used the service-role client.
+- **A void reverses; it never edits.** `void_invoice` posts the mirror-image entry through the existing
+  `reverse_journal_entry` (dated the South African business day of the void) and reopens the rent schedule. No
+  historical backfill: production had no voided invoices, so there was nothing to correct.
+- **Duplicate rent invoices are stopped twice:** a row lock in `invoice_rent_schedule` (the double click) and a
+  partial unique index on active rent-schedule invoices (any other path, including seeders and the service role).
+- **Webhook events are claimed, not merely inserted.** `processed_at` now means "applied". A claim older than five
+  minutes is treated as abandoned; a concurrent duplicate gets 503 (retryable) rather than being applied twice.
+  Payment rows carry the gateway event id so reprocessing is idempotent. The error code stored on `billing_events`
+  is a short code only, because org members can read that table.
+- **Reservation expiry releases, with protected exceptions.** The owner asked for reliable expiry, so a lapsed
+  reservation is released by the daily job rather than only flagged. It is never released when a manager placed an
+  expiry hold (reason required) or when the site has a burial; open-ended reservations never expire. The rollback
+  refuses once expiry history exists, so `CEMETERY_RESERVATION_EXPIRY_DISABLED=true` is the operational off switch.
+- **Error tracking is self-hosted (R0), not Sentry.** One redacted, grouped row per distinct problem in a
+  service-role-only table, plus a structured log line and an optional throttled e-mail alert. Rejected for now:
+  Sentry or a similar vendor, which needs an account only the owner can create and adds an offshore processor
+  (POPIA). It can be added later behind the same `captureServerError` call.
+- **Uptime monitoring is a GitHub Actions schedule.** The repository is public, so minutes are free, and a failed run
+  is the notification. Rejected: an external monitor, which needs an owner account; it remains a good addition.
+- **Public routes fail closed when the rate limiter fails** (503), signed webhooks keep failing open (the gateway
+  retries; the signature is the protection). Application links are hashed before they become rate-limit keys.
+- **Verification ran in a disposable Supabase stack and a Linux Node 22 container, not on GitHub.** The repository is
+  public and the branch describes vulnerabilities still open in production, so nothing was pushed without the owner's
+  approval.
+
+## 2026-11-08 — Cemetery pricing catalogue (slice 1): decisions
+
+- **First slice = pricing catalogue.** It needs no client answers, moves no money and is the base for invoices, website and the AI assistant. Rejected as first slice: the import tool (it needs the client's export format) and the burial calendar (it needs operating rules).
+- **The database is the single source of pricing truth.** The quote is a SECURITY INVOKER SQL function, not TypeScript, so office, website and assistant can never price differently. Activation runs the same quote for every package, so there is one definition of "priceable".
+- **No VAT unless configured.** A missing settings row means not VAT registered. VAT treatment is copied onto the book at activation, so later settings changes never reprice an active or retired book.
+- **History is immutable by construction:**
+  - activation only from today;
+  - active and retired books share one exclusion constraint;
+  - an end date can only move earlier;
+  - a book returns to draft only before it starts.
+    Rejected: allowing backdated activation for historical imports. Historical sales keep their own recorded prices.
+- **Percentages reference fixed items only,** and at least one non-discount one. There are no chains or cycles. Fees below zero and discounts above zero are refused, never clamped.
+- **Draft contents may be deleted;** books never are. This is an exception to 184's "no DELETE" rule because drafts are working configuration, not records.
+- **`site_type` restriction removed** until a quote takes the grave as input. Stored-but-unenforced rules mislead.
+- **Activation skips the per-package whole-book re-check** through a transaction-local setting naming the book. It is not reachable through PostgREST, and the line rules still run.
+- **Built on `phase0/security-reliability`, not `main`,** because migration numbering continues after 190. The branch must be integrated with `main` before any deploy.
+- **Verification on the disposable `propvault_p0` stack** (fresh `supabase db reset` + `supabase test db`, CLI 2.111.0 = CI pin), never `propvault_su` or production.
+- Lesson 2026-11-08: a pgTAP run on a stack that held earlier demo and vitest data failed 2 files from data collisions, not code · Root cause: a reused DB, not a fresh reset · Prevention: run `supabase db reset` before judging any suite result.
+
+## 2026-11-09 — Cemetery slices 3–10: trust boundaries
+
+- **Writes are definer functions; the database stamps who did what.** Recorder, verifier, importer and consent author come from `auth.uid()`, never from the request (a client-supplied `recorded_by` defeated four-eyes until stamped).
+- **Four-eyes where money or rights change hands:** transfer approval, document verification, payment evidence, bank-line confirmation.
+- **Transaction-local settings authorise guarded columns** (`cemetery.transfer_id`, `cemetery.bank_confirm`, `cemetery.site_location`). PostgREST cannot set them; a direct database session could (accepted Low risk, verifier round 4).
+- **Messages name exactly one recipient** and consent is checked for that recipient only; "transactional" is not an exemption from naming one.
+- **No provider integration without credentials and approval:** messaging, payments, debit orders and bank feeds have interfaces/designs and mocks only, gated so real sends or charges are impossible.
+- **Section / row / plot stays the authoritative grave location;** GPS is guidance with its source and accuracy.
+- Lesson 2026-11-09: pgTAP failed with "function plan(integer) does not exist" after `db reset` · Root cause: `supabase test db` installs pgtap, a plain psql runner does not · Prevention: `create extension if not exists pgtap with schema extensions` before running files directly.
+- Lesson 2026-11-09: the Write tool turned a `\uFEFF` escape into a literal BOM, which eslint rejects · Prevention: byte-check files that contain escapes of invisible characters after writing them.
+- Lesson 2026-11-09: new signature-authenticated webhooks must be added to `CSRF_EXEMPT_PATHS` in proxy.ts at build time; route-level tests never pass through the proxy.
+
+## 2026-11-09 — Public website and holder portal: trust boundaries
+
+- **The website key is the only public identifier**, everything defaults off, and an unknown key, a disabled site and a switched-off module all answer the same 404.
+- **Public functions are service-role only;** the Next.js route rate-limits (fail closed), hashes the IP and calls them. Published data is counts and active-book package prices only.
+- **Consent is to the exact published wording,** stored with each enquiry; enquirers' details never enter audit_events; anonymisation clears notes too and nothing personal can be written back.
+- **Portal ownership = recorded contact + a grave the person CURRENTLY holds (holder_purchaser_id) + a one-time code to the recorded contact.** Same answer for matches and non-matches; bcrypt on every attempt; per-code, per-contact and per-holder limits; staff sign-out cancels sessions and unused codes.
+- **Mock payments are a separate table with is_mock enforced,** never a ledger payment; offered only when both the server switch and the organisation setting are on.
+- Lesson 2026-11-09: VAT settings save broke silently in 193 · Root cause: PostgREST upsert's DO UPDATE sets every sent column, including a key column that column grants make insert-only · Prevention: update-then-insert for tables with column-level UPDATE grants; the demo E2E now covers it.
+- Lesson 2026-11-09: bank import broke when the verifier hardening made its function server-only · Root cause: the route kept calling it with the user client · Prevention: when a function's caller contract changes, grep its `.rpc(` callers; the E2E drives the route.
+- Lesson 2026-11-09: a PostgREST embed became ambiguous once cemetery_sales had two FKs to cemetery_purchasers (192) and the page swallowed the error · Prevention: name the FK in embeds (`!cemetery_sales_holder_fk`) and throw on query errors in server pages.
+- Lesson 2026-11-09: Playwright's webServer start limit (120 s) races the runner's slow volume · Prevention: start the dev server first with the config's env, then run with CI unset (scratchpad run_demo_e2e.sh).
+
+## 2026-12-05 — Property groups, occupancy without a lease, rental-schedule imports (migrations 233–235, local)
+
+- **A property group is an organisation; ownership entities are `owners`.** No parent-org or second entity table: companies, trusts and individuals already exist as `owner_type`, and `property_owners` percentages already model shared ownership. Group totals count a property once; entity views show full and attributed (× share) values. Shares never grant access and are never forced to 100 %.
+- **Occupancy is separate from lease documentation.** A new occupancy record (one tenant, one or more units, one rent) lets an existing tenant be recorded without a lease. It never bills, schedules, posts or sends. A missing date stays missing. Billing starts only from a lease with a real commencement date; activating it supersedes the occupancy.
+- **`units.status` remains the single occupancy source** (derived from an active lease OR a confirmed occupancy) so the dashboard, reports, Android and assistant need no change. A staged occupancy awaiting verification does not mark a unit occupied: a name on an old schedule is not proof of current occupancy.
+- **Imports are reconciled before anything is created, and commit only structure.** Every derived figure is recalculated with exact decimals and compared with the displayed value and formula. A commit creates properties (names/addresses/towns supplied by the user), units, tenants and occupancies awaiting verification — never leases, invoices, payments, ledger or trust postings, or messages. Historical balances, receipts and deposits stay as staged evidence until a cutover procedure exists (TD-100).
+- **Imports are portfolio-wide**, so only a principal or an all-properties manager may stage, see, commit or revert them.
+- **Never invent:** property names, addresses, towns, unit numbers (no G5 because G4/G6 exist), ownership percentages, lease dates, VAT treatment or meter readings. Unknowns are left blank, labelled, or skipped.
+- **Approving an assistant action requires access to every property it touches** (235), closing a cross-property approval path for overdue-reminder batches and tenant broadcasts.
+- **Client source documents and client-specific reports never enter the repository.** Tests use fictional workbooks built in code.
+- **An occupancy awaiting verification never widens access to an existing tenant** (237). It scopes only a tenant the import itself created; turning a name match into access requires someone who can already see the tenant to confirm it. Independent adversarial review is part of the definition of done for access-control changes on this feature (two passes: 236 and 237 came out of them).
+
+## 2026-12-06 — Billing without a signed lease, bounded XLSX reading (migration 238, local)
+
+- **A billing arrangement without a signed lease is a `leases` row flagged `agreement_basis = 'unsigned_agreement'`** (238, TD-99), created only from a VERIFIED occupancy by a user with operations AND finance rights, with a billing start date they confirm (never defaulted, never before the recorded move-in) and billing authorisation recorded (who/when). Rejected: lease-less invoices (`invoices.lease_id` nullable + occupancy key), because staff RLS, six money functions, Smart Utility charge generation/invoicing, deposits and a non-null Android DTO are all lease-keyed; rewriting them was a far larger blast radius for the same outcome.
+- **Recurring rent invoicing is a separate, explicit switch** (`recurring_rent_invoicing`, default true for every existing lease, false for a new agreement). It can start this month at the earliest; earlier amounts go through an accounting cutover, so switching it on can never fabricate arrears or trigger reminders for past months.
+- **A multi-unit occupancy becomes one agreement row per unit** (utility meters are per unit); the full rent sits on the primary unit, the others carry rent 0 with recurring rent off, linked by `agreement_group_id`. Rent is never split or double counted.
+- **Agreement and billing-authorisation fields are writable only by the definer RPCs** (guard trigger keyed on `current_user`), and an unsigned agreement's rent/start change only through its billing settings.
+- **Uploaded workbooks are inflated by our own central-directory reader with zlib `maxOutputLength`** (TD-103), not pizzip: the byte budget is enforced by the inflater, not by sizes the uploader declares. Rejected: a new zip/spreadsheet dependency.
+- **Test fixtures that feed idempotency checks must be byte-deterministic** (fixed zip entry dates). Lesson 2026-12-06: a fixture stamped with the current time made a duplicate-upload test fail whenever two calls straddled a 2-second tick · Root cause: pizzip writes the current DOS time into each entry · Prevention: fixed dates in every generated archive/document fixture.
+- **Historical migration = opening balances at a cutover date, not transaction replay** (239, TD-100). Amounts owed become issued `opening_balance` invoices so they are collected through the existing payment flows; the offset is 3900 Opening Balance Equity (the accountant posts bank and other opening balances against it). Tenant credits sit in 2200 and are applied as credit applications (never cash); deposits go to 1010/2100 with a trust-ledger opening entry; unallocated money to 2300; historical receipts are evidence only. Rejected: replaying historical invoices/receipts (would need fabricated bank transactions and double-count with opening balances).
+- **Never both, enforced:** a tenant with non-opening invoices or rent schedules on/before the cutover date cannot receive an opening balance; the same tenant/kind/category cannot be carried by two live batches.
+- **Opening invoices and credit applications have their own correction paths** (guard triggers keyed on transaction-local flags only the definer functions set): `void_invoice` would void an opening invoice without reversing its `adjustment` journal, and the generic payment reversal would post a credit application as a cash refund.
+- **Approval is four-eyes unless the approver is the principal** (a sole-principal landlord can still approve; the self-approval is recorded). Posting re-checks every finding under a per-organisation advisory lock and refuses if the lines changed since approval.
+- **One ownership scope rule for every portfolio view** (`lib/portfolioScope.ts`, TD-101): properties are the unit of scope; a shared property is in scope once at 100% for operational figures, and attributed shares stay on the Group overview. Rejected: pro-rating dashboard KPIs by ownership share (rent due, arrears and occupancy belong to the property; pro-rated arrears would mislead collections).
+- **"Occupied with open maintenance" is derived, not a status** (TD-102): no `unit_status` change, so the Android and iOS apps and every status consumer are untouched.
+- **Imports never link a tenant across properties** (241, third review F3): a same-name tenant is reused only if every link it has is at the same property; otherwise a new tenant is created and flagged _possible duplicate_. Rejected: keeping the cross-property match and only hiding it (the 237 approach), because a pending match still let the other property's staff edit and confirm the tenant.
+- **Four-eyes means "did not prepare or edit"**, not "is not the preparer" (241, F2): every line editor is recorded on the batch.
+- **Journal reversal needs finance access to every property on the entry** (241, P1), and cutover / credit-application journals reverse only through their own functions. Rejected: leaving the org-role check (any accountant could unbalance AR against issued opening invoices).
+- **Rent schedules are database-generated only** (241, P3): the table API may not insert, delete, re-date or re-price them. No app code did; this removes an operations-only path to backdated charges.
+- **Workbook limits are enforced before expensive work** (241, F1): XML element count before the DOM is built, formula characters while shared formulas are expanded, numeric text and exponents before decimal expansion, and every regex runs on clipped text. Rejected for now: a worker thread with resource limits (TD-107), because bundling it into the Next.js server build adds risk while the limits already bound memory and time.
+- Lesson 2026-12-06: two security reviews in a row found that a guard added in one function was bypassable through an older, unrelated path (generic `void_invoice`/`reverse_journal_entry`, the `lease_tenants` policy, the rent-schedule table API) · Root cause: new invariants were enforced only in the new functions · Prevention: for every new invariant, list every existing function, policy and table grant that can write the same rows, and guard at the table (trigger/policy) when more than one path exists.
+
+## 2026-12-07 — Upload isolation, ownership-level financial overview, release publication
+
+**Workbook uploads run in a worker thread, behind two bounded admission stages (TD-107).** Measured
+first: xmldom's DOM cost ~1.3 KB per node, so a 2 KB workbook at the node budget took 382 MB. For
+imports only, it was replaced by a strict single-pass reader (`liteXml.ts`) that keeps names,
+attributes and text, so that workbook now takes 96 MB, and parsing moved into a `worker_threads`
+worker with V8 heap limits, a 15 s timeout that terminates it, and an empty environment. Heap limits
+do not cover Buffers or zlib, so the byte budgets (5 MB upload, 8 MB per part, 32 MB per workbook)
+stay. Admission has two stages: the body is received first (4 at once, 1 per user, 30 s deadline),
+and only then is the single worker slot taken. The eleventh review showed that taking the slot
+before reading let a never-finishing body hold it. Nothing is staged unless the worker returns a
+complete result. Rejected: a child process (would need a separate build artefact) and in-process
+parsing with lower caps (no way to stop a runaway parse).
+
+**Lesson — Turbopack compiles a worker only in one exact form.** `new Worker(new URL('./x.ts',
+import.meta.url), { ...options })`, with both arguments literal. A computed URL made the build try
+to bundle the whole project; an options variable copied the raw `.ts` file, which crashed at runtime.
+Vitest bundles the worker itself, so unit tests could never see this; only a production build run
+did. A static test now guards the form, and production-build verification stays mandatory for any
+worker change.
+
+**Ownership-level financial overview (TD-101): sum existing per-property results; do not add an
+RPC.** Each property in scope is counted once at 100%, in integer cents; ratios are recomputed, not
+summed. The selected owner's attributed figures are shown separately; an unknown or inconsistent
+share makes them unavailable rather than zero. Two calls per property is acceptable for tens of
+properties (TD-110 tracks a set-based RPC).
+
+**TD-61: no posting mechanism before the accounting decision.** The review found that the switch
+cannot be built "disabled" without choosing the accounts and the invoice or payments basis, which
+are the decision itself. It is documented for the accountant instead.
+
+**Publication: one squashed commit, never the development history.** The unpublished history
+contained client names and amounts and detailed vulnerability descriptions in intermediate commits
+and messages. Removing them in a later commit does not unpublish them, so the release is published
+as a single commit on top of `origin/main` with a scrubbed tree. The granular history stays local.
+A history scan with an explicit, reasoned list of reviewed false positives must exit 0 before any
+push.
+
+## 2026-12-08 — Offline commercial arrangements, upload limits, workbook import rollout
+
+**TD-112: an approved offline arrangement is a database-enforced, expiring record, not a gate
+bypass.** The commercial gate (`commercial_setup_completed_at`) could only be satisfied by a card
+checkout. Rather than letting an operator clear it, a super_admin records an arrangement (approved
+trial up to 92 days, or offline billing up to 366 days) with the commercial approval reference, the
+plan whose limits apply and an end date. One SECURITY DEFINER function, callable only by the service
+role, re-checks the actor against `platform_admin_users`, refuses card-billed organisations and
+pending checkouts, and does everything in one transaction (arrangement, subscription row, gate,
+status, plan limits, audit). Self-service plan changes are refused while the arrangement is current. It creates no payment, invoice or card record, so billing reports stay
+truthful. Expiry reuses the existing lifecycle sweep instead of a new job: an approved trial is a
+normal trial; an ended offline arrangement goes to overdue, so the existing 7-day grace step
+suspends it. Rejected: a free "comp" plan (no end date, and it would look like a sale), and letting
+the provisioning CLI clear the gate (no MFA-protected approver, no end date). The CLI therefore now
+always creates new organisations gated.
+
+**No card billing behind an offline arrangement; record, never drop, money that arrives anyway.** The re-review
+showed that an offline organisation could still register a card ("update payment method"), and with no next payment
+date the gateway would have charged the full plan price 30 days later on top of the offline invoice. Every card
+checkout starts by inserting a pending payment row, so a trigger there refuses them while an arrangement governs
+billing, locking the organisation row first so it serialises with the approval. Payments the gateway reports are
+never refused (refusing would lose the record of money that moved); they are flagged for reconciliation. Offline
+customers are told the truth: their arrangement ended, when access stops, and to contact Proplyst, never to fix a card.
+
+**TD-116 interim: tell the truth about the upload limit; do not raise the proxy buffer.** Next
+delivers at most 10 MiB of a body through `proxy.ts`, so the advertised 25 MB never worked. Raising
+`proxyClientMaxBodySize` would raise the pre-authentication memory exposure (TD-114) for every route.
+Instead each upload route refuses a larger declared body with 413 before parsing, and the file cap is
+the same 10 MiB: a body that fits arrives whole, so nothing that worked before is refused (a first
+version capped files lower and was caught by the independent review). The real fix is direct-to-storage
+uploads with a quarantine path and scanning before activation (TD-116).
+
+**Workbook staging is off by default on a production build until the instance's headroom is
+known.** The worker caps the parser, but the production instance's memory is not verified. A
+server-side switch (`RENTAL_SCHEDULE_IMPORT_MODE`, with an organisation allowlist) is checked before
+the body is read; unset on a production build means nobody, and unknown values fail closed. This
+allows a restricted rollout to one client without a redeploy of code.

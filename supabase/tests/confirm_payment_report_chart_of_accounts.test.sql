@@ -50,10 +50,13 @@ from public.leases l
 join public.organizations o on o.id = l.org_id and o.legal_name = 'COA Confirm Test Org'
 join public.tenants t on t.org_id = o.id and t.full_name = 'COA Confirm Tenant';
 
+reset role; -- fixture: since 241 rent schedules are written only by the database, not the table API
 insert into public.rent_schedules (org_id, lease_id, due_date, amount, status)
 select l.org_id, l.id, date '2026-03-01', 7500, 'invoiced'
 from public.leases l
 join public.organizations o on o.id = l.org_id and o.legal_name = 'COA Confirm Test Org';
+set local role authenticated;
+set local "request.jwt.claim.sub" = 'ac000000-0000-0000-0000-000000000001';
 
 insert into public.invoices (org_id, lease_id, tenant_id, period, amount, status, issued_at)
 select l.org_id, l.id, t.id, date '2026-03-01', 7500, 'issued', now()

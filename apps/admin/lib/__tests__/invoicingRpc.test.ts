@@ -289,6 +289,96 @@ describeIfSupabase('rent invoicing (real local Supabase integration)', () => {
     expect(invoices).toHaveLength(1);
   });
 
+  // 7b. Migration 187 (TD-79): the double-click race. Two simultaneous requests, each its own
+  // connection and transaction, for the same rent obligation must yield exactly one invoice and
+  // one income journal -- before 187 both read 'pending' and both posted.
+  it('two simultaneous invoice requests for the same rent obligation create exactly one invoice and one journal', async () => {
+    const schedule = await insertRentSchedule('2026-09-01', 12000);
+    const [clientA, clientB] = await Promise.all([
+      signedInClient(principalEmail, TEST_PASSWORD),
+      signedInClient(principalEmail, TEST_PASSWORD),
+    ]);
+
+    const results = await Promise.all(
+      [clientA, clientB, clientA, clientB].map((client) =>
+        client.rpc('invoice_rent_schedule', { p_rent_schedule_id: schedule.id }),
+      ),
+    );
+    expect(results.filter((r) => r.error === null)).toHaveLength(1);
+    for (const failed of results.filter((r) => r.error !== null)) {
+      expect(failed.error!.message).toMatch(/not pending/);
+    }
+
+    const { data: invoices } = await serviceClient
+      .from('invoices')
+      .select('id')
+      .eq('lease_id', leaseId)
+      .is('voided_at', null);
+    expect(invoices).toHaveLength(1);
+
+    const { count: journals } = await serviceClient
+      .from('journal_entries')
+      .select('id', { count: 'exact', head: true })
+      .eq('source_type', 'rent_invoice')
+      .eq('source_id', schedule.id);
+    expect(journals).toBe(1);
+  });
+
+  // 7c. Migration 187 (TD-79): voiding through the real API path takes the income out of the
+  // books (reversing entry) and reopens the obligation, which can then be invoiced again.
+  it('voiding an invoice reverses its income journal and reopens the rent obligation for re-invoicing', async () => {
+    const schedule = await insertRentSchedule('2026-09-01', 12000);
+    const principalClient = await signedInClient(principalEmail, TEST_PASSWORD);
+
+    const { data: invoiceId, error: invoiceError } = await principalClient.rpc(
+      'invoice_rent_schedule',
+      { p_rent_schedule_id: schedule.id },
+    );
+    expect(invoiceError).toBeNull();
+
+    const { error: voidError } = await principalClient.rpc('void_invoice', {
+      p_invoice_id: invoiceId,
+      p_reason: 'Issued with the wrong amount',
+    });
+    expect(voidError).toBeNull();
+
+    const { data: entries } = await serviceClient
+      .from('journal_entries')
+      .select('id, is_reversal, reversed_by_entry_id, source_id')
+      .or(`source_id.eq.${schedule.id},source_type.eq.reversal`)
+      .eq('org_id', orgId);
+    const original = entries!.find((e) => e.source_id === schedule.id)!;
+    expect(original.reversed_by_entry_id).not.toBeNull();
+    const reversal = entries!.find((e) => e.id === original.reversed_by_entry_id)!;
+    expect(reversal.is_reversal).toBe(true);
+
+    const { data: lines } = await serviceClient
+      .from('journal_lines')
+      .select('debit, credit')
+      .in('journal_entry_id', [original.id, reversal.id]);
+    const net = lines!.reduce((sum, l) => sum + Number(l.debit) - Number(l.credit), 0);
+    expect(net).toBe(0);
+    expect(lines).toHaveLength(4);
+
+    const { data: reopened } = await serviceClient
+      .from('rent_schedules')
+      .select('status')
+      .eq('id', schedule.id)
+      .single();
+    expect(reopened!.status).toBe('pending');
+
+    const { error: reinvoiceError } = await principalClient.rpc('invoice_rent_schedule', {
+      p_rent_schedule_id: schedule.id,
+    });
+    expect(reinvoiceError).toBeNull();
+    const { data: active } = await serviceClient
+      .from('invoices')
+      .select('id')
+      .eq('lease_id', leaseId)
+      .is('voided_at', null);
+    expect(active).toHaveLength(1);
+  });
+
   // 8. A viewer-role staff member cannot issue an invoice.
   it('a viewer-role staff member cannot issue an invoice', async () => {
     const schedule = await insertRentSchedule('2026-09-01', 12000);

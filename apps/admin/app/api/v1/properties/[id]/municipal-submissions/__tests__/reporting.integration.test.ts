@@ -34,6 +34,7 @@ const { POST: approveTemplate } = await import('../approve-template/route');
 const { POST: submissionAction } = await import('../../../../municipal-submissions/[id]/route');
 const { generateSubmission, sendDueDeliveries } = await import('@/lib/smartUtility/submissions');
 const { lastCompleteBillingPeriod } = await import('@/lib/smartUtility/consumption');
+const { upcomingSubmission } = await import('@/lib/smartUtility/reporting');
 
 const SUPABASE_URL = 'http://127.0.0.1:54321';
 const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -149,13 +150,15 @@ describeIfSupabase('Municipal reporting (real local Supabase integration)', () =
       })
       .select('id')
       .single();
-    const period = lastCompleteBillingPeriod(new Date(), 25);
+    // Deterministic on any day (TD-93): readings are placed relative to the period the preview
+    // will show -- the one the daily job would send -- rather than assuming the calendar period.
+    const period = upcomingSubmission(new Date(), 25, 5).period;
     await service.from('meter_telemetry_readings').insert([
       {
         org_id: orgId,
         property_id: propertyId,
         meter_id: meter!.id,
-        read_at: new Date(period.start.getTime() - 86_400_000).toISOString(),
+        read_at: new Date(period.start.getTime() - 35 * 86_400_000).toISOString(),
         raw_value: 1_000_000,
         multiplier: 1,
         value: 1_000_000,
@@ -166,19 +169,21 @@ describeIfSupabase('Municipal reporting (real local Supabase integration)', () =
         org_id: orgId,
         property_id: propertyId,
         meter_id: meter!.id,
-        read_at: new Date(period.end.getTime() - 3 * 86_400_000).toISOString(),
+        // previous reading: the last one at/before the preview period's start
+        read_at: new Date(period.start.getTime() - 3 * 86_400_000).toISOString(),
         raw_value: 1_006_000,
         multiplier: 1,
         value: 1_006_000,
         source: 'manual',
         verification_status: 'verified',
       },
-      // Today's reading: the preview covers the period the NEXT send will cover (current period).
+      // current reading: inside the preview period and not in the future (during the one-day
+      // grace after the billing day the period has already ended).
       {
         org_id: orgId,
         property_id: propertyId,
         meter_id: meter!.id,
-        read_at: new Date(Date.now() - 3_600_000).toISOString(),
+        read_at: new Date(Math.min(Date.now(), period.end.getTime()) - 3_600_000).toISOString(),
         raw_value: 1_018_500,
         multiplier: 1,
         value: 1_018_500,

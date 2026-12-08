@@ -73,7 +73,7 @@ async function handlePOST(request: NextRequest, { params }: RouteParams) {
     );
   }
 
-  const limited = await rateLimitOrRespond(supabase, `owner-invitation-create:${user.id}`, 20, 60);
+  const limited = await rateLimitOrRespond(`owner-invitation-create:${user.id}`, 20, 60);
   if (limited) return limited;
 
   const { data: owner, error: ownerError } = await supabase

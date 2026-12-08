@@ -1,0 +1,20 @@
+# TRANSCRIPTION (not a text layer): sample invoice in "Understand Your Municipal Bill - A Guide for City of
+# Johannesburg Residents" (City of Johannesburg Group Finance), https://joburg.org.za/services_/Documents/Municipal-Bill.pdf
+# pages 8-9. The invoice is an IMAGE; these lines were read from it by eye. Labels are reliable; small
+# digits come from a low-resolution image and may be misread. Only lines whose text could be read are
+# included -- the per-service charge lines could not, so this statement is deliberately incomplete.
+COPY OF TAX INVOICE
+Date 2025/09/02
+Statement for September 2025
+Account Number:
+Previous Account Balance                                   7,707.35
+Less: Incoming Payment (Last Payment Made 2025/08/15)      - 7,707.35
+Sub Total                                                  0.00
+Current Charges (Excl. VAT)                                7,339.03
+VAT @ 15%                                                  936.03
+Total Due                                                  8,275.06
+Due Date 2025/09/30
+City Power Electricity
+(Reading period = 2025/07/27 to 2025/08/28 = 33 days)
+Meter: ; Register: ; Multiply factor: 1; Start reading: 65,942.000; End reading: 66,739.000; Difference: 797.000; Consumption: 797.000; Units: kWh; Type: Actual Readings.
+Daily average consumption 24.152 kWh

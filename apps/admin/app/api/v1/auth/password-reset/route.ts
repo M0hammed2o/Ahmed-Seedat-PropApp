@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { forgotPasswordSchema } from '@propvault/validation';
 import { RATE_LIMITS } from '@propvault/config';
-import { getServerSupabaseClient, getServiceRoleClient } from '@/lib/supabase/server';
+import { getServerSupabaseClient } from '@/lib/supabase/server';
 import { rateLimitOrRespond } from '@/lib/rateLimit';
 import { resolveTrustedClientIp } from '@/lib/clientIp';
 import { getRequestOrigin } from '@/lib/appUrl';
@@ -43,12 +43,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const serviceClient = getServiceRoleClient();
   const limited = await rateLimitOrRespond(
-    serviceClient,
     `auth-password-reset-ip:${resolveTrustedClientIp(request)}`,
     RATE_LIMITS.passwordResetAttemptsPerMinute,
     60,
+    { failClosed: true },
   );
   if (limited) return limited;
 

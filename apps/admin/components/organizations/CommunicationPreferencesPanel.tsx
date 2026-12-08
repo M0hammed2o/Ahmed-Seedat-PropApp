@@ -64,7 +64,8 @@ export function CommunicationPreferencesPanel({
         NOTIFICATION_CATEGORIES.map((category) => ({
           category,
           emailEnabled: true,
-          whatsappEnabled: false,
+          // WA-08: the dispatcher sends unless a saved setting says no, so "on" is the truth here.
+          whatsappEnabled: true,
         })),
     );
   }, [orgId]);
@@ -217,6 +218,7 @@ export function CommunicationPreferencesPanel({
                         <input
                           type="checkbox"
                           checked={s.emailEnabled}
+                          aria-label={`${CATEGORY_LABELS[s.category]}: email`}
                           onChange={() => toggle(s.category, 'emailEnabled')}
                         />
                       </td>
@@ -224,6 +226,7 @@ export function CommunicationPreferencesPanel({
                         <input
                           type="checkbox"
                           checked={s.whatsappEnabled}
+                          aria-label={`${CATEGORY_LABELS[s.category]}: WhatsApp`}
                           onChange={() => toggle(s.category, 'whatsappEnabled')}
                         />
                       </td>

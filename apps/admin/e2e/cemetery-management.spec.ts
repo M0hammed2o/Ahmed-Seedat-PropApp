@@ -22,6 +22,8 @@ const shot = (page: Page, name: string) =>
 const money = (n: string) => new RegExp(`R\\s?${n.replace(/ /g, '\\s?')}`);
 // Today's business date in South Africa (the database refuses anything dated after it, and orders site history by it).
 const TODAY = new Date(Date.now() + 2 * 3_600_000).toISOString().slice(0, 10);
+const sastPlusDays = (n: number) =>
+  new Date(Date.now() + 2 * 3_600_000 + n * 86_400_000).toISOString().slice(0, 10);
 
 /** Cemetery Management is OFF for every organisation (migration 184); switched on per organisation by the owner. */
 async function enableCemeteryForTests(orgId: string) {
@@ -154,9 +156,31 @@ test.describe.serial('Cemetery Management', () => {
     await slowExpect(page.getByRole('heading', { name: 'Grave site A-002' })).toBeVisible();
     await page.getByRole('button', { name: 'Reserve' }).click();
     await page.getByLabel('For rights holder').selectOption({ label: 'Edith Mbeki (e2e)' });
+    await page.getByLabel('Hold until (optional)').fill(sastPlusDays(5));
     await page.getByRole('button', { name: 'Reserve site' }).click();
     await slowExpect(page.getByText('Reserved', { exact: true }).first()).toBeVisible();
     await expect(page.getByRole('button', { name: 'Release reservation' })).toBeVisible();
+    await expect(page.getByText(/Ends in 5 days/)).toBeVisible();
+
+    // --- migration 189: extend the reservation, place and lift an expiry hold (all in the history)
+    await page.getByRole('button', { name: 'Extend reservation' }).click();
+    await page.getByLabel(/New end date/).fill(sastPlusDays(10));
+    await page
+      .getByLabel('Reason (kept in the site history)')
+      .fill('Family asked for more time (e2e)');
+    await page.locator('form').getByRole('button', { name: 'Extend reservation' }).click();
+    await slowExpect(page.getByText('Reservation end date changed')).toBeVisible();
+    await expect(page.getByText(/Family asked for more time \(e2e\)/)).toBeVisible();
+    await expect(page.getByText(/Ends in 10 days/)).toBeVisible();
+    await page.getByRole('button', { name: 'Hold from expiry' }).click();
+    await page.getByLabel(/Why must it stay reserved/).fill('Awaiting estate funds (e2e)');
+    await page.getByRole('button', { name: 'Place hold' }).click();
+    await slowExpect(page.getByText('Expiry hold placed')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Lift expiry hold' })).toBeVisible();
+    await shot(page, '06b-reservation-extended-and-held');
+    await page.getByRole('button', { name: 'Lift expiry hold' }).click();
+    await slowExpect(page.getByText('Expiry hold lifted')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Hold from expiry' })).toBeVisible();
 
     // --- overview metrics, search and filters
     await page.goto('/cemetery');
@@ -168,6 +192,10 @@ test.describe.serial('Cemetery Management', () => {
         .first();
     await expect(tile('Grave sites')).toContainText('20');
     await expect(tile('Reserved')).toContainText('1');
+    // Ends within 14 days, so the overview flags it for review (migration 189).
+    // (components/ui/Panel has no 'panel' class -- only the stat tiles do -- so assert on the row.)
+    await expect(page.getByRole('heading', { name: 'Reservations to review' })).toBeVisible();
+    await expect(page.getByRole('link', { name: /A-002.*Ends in 10 days/ })).toBeVisible();
     await expect(tile('Occupied')).toContainText('1');
     await expect(tile('Outstanding balances')).toContainText(money('6 000'));
     await expect(tile('Payments received')).toContainText(money('9 000'));
@@ -234,7 +262,7 @@ test.describe.serial('Cemetery Management', () => {
 
     // --- dashboard: separate cemetery panel, rental KPIs untouched
     await page.goto('/dashboard');
-    await slowExpect(page.getByText('Cemetery operations')).toBeVisible();
+    await slowExpect(page.getByRole('heading', { name: 'Cemetery operations' })).toBeVisible();
     await expect(page.getByText('Grave-site payments (capital receipts)')).toBeVisible();
     await expect(page.getByText('Rental income (rent collected)')).toBeVisible();
     await shot(page, '08-dashboard');

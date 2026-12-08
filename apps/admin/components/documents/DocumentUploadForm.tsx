@@ -147,7 +147,7 @@ export function DocumentUploadForm({
 
           <label className="block text-xs">
             <span className="text-light-textMuted dark:text-dark-textMuted">
-              File (PDF, JPEG, PNG, or HEIC, up to 25MB)
+              File (PDF, JPEG, PNG, or HEIC, up to 10 MB)
             </span>
             <input
               required

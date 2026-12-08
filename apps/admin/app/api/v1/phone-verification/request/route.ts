@@ -31,7 +31,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const limited = await rateLimitOrRespond(supabase, `phone-verify-request:${user.id}`, 5, 3600);
+  const limited = await rateLimitOrRespond(`phone-verify-request:${user.id}`, 5, 3600);
   if (limited) return limited;
 
   let body: unknown;

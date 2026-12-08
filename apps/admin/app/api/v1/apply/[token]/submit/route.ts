@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { applyRouteRateLimit } from '@/lib/applyRateLimit';
 import { applicationSelfServiceSubmitSchema } from '@propvault/validation';
 import { getServerSupabaseClient, getServiceRoleClient } from '@/lib/supabase/server';
 import { dispatchEmail } from '@/lib/emailDispatch';
@@ -13,6 +14,8 @@ type RouteParams = { params: Promise<{ token: string }> };
  */
 export async function POST(request: NextRequest, { params }: RouteParams) {
   const { token } = await params;
+  const limited = await applyRouteRateLimit(request, token);
+  if (limited) return limited;
   const supabase = await getServerSupabaseClient();
 
   let body: unknown;

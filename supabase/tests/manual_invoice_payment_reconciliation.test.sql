@@ -187,12 +187,15 @@ select is(
 -- A second, unrelated pending rent schedule this same bank transaction might otherwise have been
 -- (mis)matched against -- proves the existing confirm_bank_transaction_match() guard now also
 -- protects a manual-invoice-linked transaction.
+reset role; -- fixture: since 241 rent schedules are written only by the database, not the table API
 insert into public.rent_schedules (org_id, lease_id, due_date, amount, status)
 select o.id, l.id, current_date, 1000, 'pending'
 from public.leases l
 join public.units u on u.id = l.unit_id
 join public.organizations o on o.id = l.org_id and o.legal_name = 'Reconciliation Test Org'
 where u.unit_label = 'Reconciliation Rent Unit';
+set local role authenticated;
+set local "request.jwt.claim.sub" = 'c2000000-0000-0000-0000-000000000001';
 
 select throws_ok(
   $$ select public.confirm_bank_transaction_match(
@@ -322,9 +325,12 @@ select l.id, t.id, true from public.leases l
 join public.units u on u.id = l.unit_id and u.unit_label = 'F Unit'
 join public.organizations o on o.id = l.org_id and o.legal_name = 'Reconciliation Test Org'
 join public.tenants t on t.org_id = o.id and t.full_name = 'Reconciliation Rent Tenant F';
+reset role; -- fixture: since 241 rent schedules are written only by the database, not the table API
 insert into public.rent_schedules (org_id, lease_id, due_date, amount, status)
 select l.org_id, l.id, current_date, 5000, 'pending'
 from public.leases l join public.units u on u.id = l.unit_id where u.unit_label = 'F Unit';
+set local role authenticated;
+set local "request.jwt.claim.sub" = 'c2000000-0000-0000-0000-000000000001';
 select public.invoice_rent_schedule(
   (select rs.id from public.rent_schedules rs join public.leases l on l.id = rs.lease_id join public.units u on u.id = l.unit_id where u.unit_label = 'F Unit')
 );

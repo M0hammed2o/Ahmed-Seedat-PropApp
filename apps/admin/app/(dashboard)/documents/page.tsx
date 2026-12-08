@@ -8,6 +8,7 @@ import {
 import { Button } from '@/components/ui/Button';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { getServerSupabaseClient } from '@/lib/supabase/server';
+import { visibleOrgIds } from '@/lib/activeOrg';
 import { mapDocumentRow } from '@/lib/documents';
 import { resolvePortalSession, findActiveMembership, canWriteOrgRecords } from '@/lib/orgSession';
 import { ADMIN_DEMO_MODE } from '@/lib/demoMode';
@@ -132,9 +133,12 @@ export default async function DocumentsPage({ searchParams }: SearchParams) {
 
 async function loadDocuments(filters: DocumentFilters): Promise<DocumentRecord[]> {
   const supabase = await getServerSupabaseClient();
+  // Explicit org scope (lib/activeOrg.ts): same rows as RLS alone, without scanning every organisation.
+  const orgs = await visibleOrgIds();
   let query = supabase
     .from('documents')
     .select('*')
+    .in('org_id', orgs)
     .is('deleted_at', null)
     .order('created_at', { ascending: false });
   if (filters.propertyId) query = query.eq('property_id', filters.propertyId);

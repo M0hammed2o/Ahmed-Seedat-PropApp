@@ -5,6 +5,7 @@ import { AdminMetricCard } from '@/components/ui/AdminMetricCard';
 import { Button } from '@/components/ui/Button';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { getServerSupabaseClient } from '@/lib/supabase/server';
+import { visibleOrgIds } from '@/lib/activeOrg';
 import { mapExpenseRow } from '@/lib/accounting';
 import {
   resolvePortalSession,
@@ -74,9 +75,12 @@ export default async function ExpensesPage() {
 
 async function loadExpenses(): Promise<Expense[]> {
   const supabase = await getServerSupabaseClient();
+  // Explicit org scope (lib/activeOrg.ts): same rows as RLS alone, without scanning every organisation.
+  const orgs = await visibleOrgIds();
   const { data, error } = await supabase
     .from('expenses')
     .select('*')
+    .in('org_id', orgs)
     .order('created_at', { ascending: false });
   if (error) throw new Error(`Failed to load expenses: ${error.message}`);
   return (data ?? []).map(mapExpenseRow);

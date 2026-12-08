@@ -3,7 +3,11 @@ import crypto from 'crypto';
 import { RATE_LIMITS } from '@propvault/config';
 import { getServiceRoleClient } from '@/lib/supabase/server';
 import { getMetaWhatsAppConfig } from '@/lib/providers/whatsapp';
-import { processWhatsAppWebhookEvent, WhatsAppWebhookSignatureError } from '@/lib/whatsappDispatch';
+import {
+  processWhatsAppWebhookEvent,
+  WhatsAppWebhookPayloadError,
+  WhatsAppWebhookSignatureError,
+} from '@/lib/whatsappDispatch';
 import { writeAuditEvent } from '@/lib/audit';
 import { rateLimitOrRespond } from '@/lib/rateLimit';
 import { resolveTrustedClientIp } from '@/lib/clientIp';
@@ -48,7 +52,6 @@ export async function POST(request: NextRequest) {
   // endpoint has no user_id to key on; Meta's own retries come from a small, stable set of IPs and
   // won't trip this, a flood/replay attempt will.
   const limited = await rateLimitOrRespond(
-    serviceClient,
     `whatsapp-webhook:${resolveTrustedClientIp(request)}`,
     RATE_LIMITS.webhookRequestsPerMinute,
     60,
@@ -84,16 +87,22 @@ export async function POST(request: NextRequest) {
         { status: 401 },
       );
     }
-    // Parse failures beyond signature (malformed JSON, an unresolvable RPC error, etc.) are
-    // ordinary 400s -- Meta should not retry these the way it would a genuine 5xx.
+    // An authentic but malformed body is permanent: 400. Anything else (a database or RPC error)
+    // is transient: 500, so Meta redelivers -- safe, because every event is idempotent by its
+    // provider id (audit 2026-11-21, WA-05). The raw error stays in the server log; the response
+    // never echoes database messages back to the caller.
+    if (err instanceof WhatsAppWebhookPayloadError) {
+      return NextResponse.json(
+        { error: { code: 'whatsapp_webhook_failed', message: 'Malformed webhook payload.' } },
+        { status: 400 },
+      );
+    }
+    console.error('[whatsapp-webhook] processing failed', {
+      message: err instanceof Error ? err.message : String(err),
+    });
     return NextResponse.json(
-      {
-        error: {
-          code: 'whatsapp_webhook_failed',
-          message: err instanceof Error ? err.message : 'Webhook processing failed.',
-        },
-      },
-      { status: 400 },
+      { error: { code: 'whatsapp_webhook_failed', message: 'Webhook processing failed.' } },
+      { status: 500 },
     );
   }
 }

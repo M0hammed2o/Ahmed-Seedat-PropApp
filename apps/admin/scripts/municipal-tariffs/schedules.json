@@ -1,0 +1,95 @@
+{
+  "_readme": "Official municipal tariff figures, transcribed 2026-11-23 from the documents cited per schedule. Loaded UNVERIFIED by import-municipal-tariffs.mjs: the engine ignores a schedule until a named person has checked every figure AND the block pro-rating rule against the source and run the script with --verify. Rates are rand per unit. Fixed/service charges are not modelled (only stepped volumetric charges are checked). Schedules whose VAT basis or units could not be confirmed from the source are deliberately NOT included (Tshwane water 2025/26, Johannesburg water 2026/27, eThekwini water).",
+  "schedules": [
+    {
+      "municipality_code": "capetown",
+      "service": "water",
+      "tariff_code": "CT-W-DOM-FULL",
+      "customer_category": "Domestic Full, non-indigent",
+      "effective_from": "2025-07-01",
+      "effective_to": "2026-06-30",
+      "vat_inclusive": false,
+      "threshold_basis": "period",
+      "blocks": [
+        { "upTo": 6, "rate": "21.15" },
+        { "upTo": "10.5", "rate": "29.06" },
+        { "upTo": 35, "rate": "43.44" },
+        { "upTo": null, "rate": "83.80" }
+      ],
+      "source_title": "City of Cape Town 2026/27 Budget, Annexure 6: Tariffs, Fees and Charges Book (2025/26 comparative column, excl. VAT)",
+      "source_url": "https://www.capetown.gov.za/_documents/resource.capetown.gov.za/documentcentre/Documents/Financial%20documents/Budget-2026-27_Ann06.pdf",
+      "notes": "Steps per kl per month as printed. Whether limits are pro-rated by days billed is NOT confirmed: check before verifying (threshold_basis may need to be 'daily')."
+    },
+    {
+      "municipality_code": "capetown",
+      "service": "water",
+      "tariff_code": "CT-W-DOM-FULL",
+      "customer_category": "Domestic Full, non-indigent",
+      "effective_from": "2026-07-01",
+      "effective_to": "2027-06-30",
+      "vat_inclusive": false,
+      "threshold_basis": "period",
+      "blocks": [
+        { "upTo": 6, "rate": "21.78" },
+        { "upTo": "10.5", "rate": "29.93" },
+        { "upTo": 35, "rate": "47.48" },
+        { "upTo": null, "rate": "95.63" }
+      ],
+      "source_title": "City of Cape Town 2026/27 Budget, Annexure 6: Tariffs, Fees and Charges Book (excl. VAT)",
+      "source_url": "https://www.capetown.gov.za/_documents/resource.capetown.gov.za/documentcentre/Documents/Financial%20documents/Budget-2026-27_Ann06.pdf",
+      "notes": "As above. From 1 July 2026 fixed water/sanitation charges depend on meter size (Annexure 4) and are not modelled here."
+    },
+    {
+      "municipality_code": "capetown",
+      "service": "electricity",
+      "tariff_code": "CT-E-DOMESTIC",
+      "customer_category": "Domestic (energy charge only; Service and Wires charge not modelled)",
+      "effective_from": "2026-07-01",
+      "effective_to": "2027-06-30",
+      "vat_inclusive": false,
+      "threshold_basis": "period",
+      "blocks": [
+        { "upTo": 600, "rate": "3.5982" },
+        { "upTo": null, "rate": "4.2948" }
+      ],
+      "source_title": "City of Cape Town 2026/27 Budget, Annexure 6: Domestic tariff, Block 1 (0-600 kWh) 359.82 c/kWh, Block 2 (600.1+ kWh) 429.48 c/kWh, excl. VAT",
+      "source_url": "https://www.capetown.gov.za/_documents/resource.capetown.gov.za/documentcentre/Documents/Financial%20documents/Budget-2026-27_Ann06.pdf",
+      "notes": "Totals of the regulated and unregulated parts as printed. Pro-rating of the 600 kWh block limit NOT confirmed."
+    },
+    {
+      "municipality_code": "tshwane",
+      "service": "electricity",
+      "tariff_code": "TSH-E-DOM-STD",
+      "customer_category": "1.1 Domestic Standard Supply (conventional and prepaid)",
+      "effective_from": "2025-07-01",
+      "effective_to": "2026-06-30",
+      "vat_inclusive": false,
+      "threshold_basis": "period",
+      "blocks": [
+        { "upTo": 100, "rate": "2.9790" },
+        { "upTo": 400, "rate": "3.4864" },
+        { "upTo": 650, "rate": "3.7984" },
+        { "upTo": null, "rate": "4.0948" }
+      ],
+      "source_title": "City of Tshwane tariffs 1 July 2025 - 30 June 2026, Local Authority Notice 648, Gauteng Provincial Gazette No. 217 (18 June 2025), Schedule 2 Part I (excl. VAT)",
+      "source_url": "https://archive.gazettes.africa/archive/za-gp/2025/za-gp-provincial-gazette-dated-2025-06-18-no-217-part-1.pdf",
+      "source_page": "103",
+      "notes": "Read from a public mirror of the official gazette (tshwane.gov.za link would not resolve for an automated client). Blocks printed 0-100, 101-400, 401-650, >650 kWh."
+    },
+    {
+      "municipality_code": "ethekwini",
+      "service": "electricity",
+      "tariff_code": "ETH-E-SCALE-4",
+      "customer_category": "Residential credit, Scale 3 (three phase) / Scale 4 (single phase)",
+      "effective_from": "2025-07-01",
+      "effective_to": "2026-06-30",
+      "vat_inclusive": false,
+      "threshold_basis": "period",
+      "blocks": [{ "upTo": null, "rate": "3.2795" }],
+      "source_title": "eThekwini Energy Management Directorate Tariff Booklet 2025/26: Scale 3 & 4 energy charge 327,95 c/kWh excl. VAT (service charge built in)",
+      "source_url": "https://www.durban.gov.za/uploads/0000/13/2025/10/27/tarrif-booklet-2025-26.pdf",
+      "source_page": "7-9",
+      "notes": "Flat rate, no blocks. Matches the booklet's own account sample (183 kWh at 3,2795 = 600,15)."
+    }
+  ]
+}

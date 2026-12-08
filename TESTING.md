@@ -111,6 +111,96 @@ Critical path: org signup → property creation → lease creation (via applicat
 
 Cross-tenant leakage checks woven into the same suite, not a separate afterthought: while acting as Org A's `principal` throughout the happy path, assert at each step that Org B's seeded data (also present in the same staging environment) never appears in any list/search/dashboard response — this is what a multi-org seed buys over a single-org one, and mirrors the RLS tests in §2 but exercised through the full stack (API + UI), not just the database layer.
 
+### 7.1 Running the browser suite reliably (2026-11-19)
+
+**Why the old way failed.** The full suite on `next dev` took 3 hours on a 16 GB laptop: 20 passed, 72 failed, almost
+all on timeouts. Docker gets half the RAM, and the dev server's on-demand compiler is the heaviest consumer. Most
+requests took more than 10 s (80 of 121 logged), so the failures said nothing about the code.
+
+**Two lanes** (`apps/admin/e2e/lanes.ts`):
+
+1. **Production build** (`playwright.prodbuild.config.ts`). Run `next build` once, then `next start`. The server uses
+   about 200 MB and compiles nothing on demand. It runs every spec except the dev-only ones, with the same blanked
+   third-party keys and the same local Supabase as the base config.
+2. **Development server** (`playwright.devonly.config.ts`). Only the specs that hit a deliberate production
+   refusal:
+   - uploads (production scans only with Cloudmersive and refuses all uploads without it; development uses a real
+     local ClamAV);
+   - per-test client-IP isolation;
+   - cemetery portal test codes.
+
+   The production refusals stay as they are. The suite works around them by lane; it never weakens them.
+
+**Measured on this laptop:**
+
+| Setup                        | Result               | Time     |
+| ---------------------------- | -------------------- | -------- |
+| Full suite, dev server       | 20 passed, 72 failed | 3.0 h    |
+| Full suite, production build | 73 passed, 19 failed | 38.7 min |
+
+Of the 19 failures on the production build:
+
+- 15 hit those production refusals and moved to lane 2;
+- 1 was a one-off connection reset in a file that moved anyway, for its photo-upload test;
+- 3 were real selector bugs that the slow runs had hidden: text matched both a heading and the navigation link or
+  Next.js's route announcer. They were fixed to target the heading.
+
+**Commands** (in `apps/admin`, with the isolated test stack running):
+
+```sh
+NEXT_PUBLIC_DEMO_MODE= ALLOW_DEMO_MODE= NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321   NEXT_PUBLIC_APP_URL=http://127.0.0.1:3100 npx next build
+npx playwright test -c playwright.prodbuild.config.ts
+CLAMAV_HOST=127.0.0.1 CLAMAV_PORT=3310 npx playwright test -c playwright.devonly.config.ts
+```
+
+- ClamAV needs about 2.5 GB while loading signatures. A 1.5 GB cap stalled it.
+- Never point these at the primary local stack or at any hosted project.
+
+**CI.** `.github/workflows/e2e.yml` runs both lanes on a fresh, isolated Supabase stack with a ClamAV service. It is
+manual-trigger only and needs no secrets. It exists only locally until a push is approved.
+
+**Second run, and why reruns must start from a fresh database (2026-11-19).** Lane 1 rerun with the fixes: 27 passed,
+35 failed in 2.4 h. The failures were database statement timeouts and Supabase Auth 504s, not assertions. Two causes:
+
+- Another project's containers were busy on the same machine (one Postgres at 92% CPU). They were left running.
+- **A real performance finding.** The test database keeps every organisation that earlier runs created. The dashboard,
+  accounting, reports and bank-transaction pages read `rent_schedules` (and `leases`) with no `org_id` filter. RLS
+  then evaluates `has_org_role(...)` and `caller_is_tenant_of_lease(...)` on every organisation's rows to return the
+  caller's own.
+  - Measured on an idle database, as an organisation member: 3.2 s for 1,418 rows, about 2.2 ms per row. Each helper
+    costs about 0.5 ms per row.
+  - The `authenticated` statement timeout is 8 s, so the dashboard failed ("Something went wrong") once the shared test
+    database grew.
+  - In production the same cost grows with the size of the whole platform, not one customer.
+  - Not fixed in this round: it is core property code and touches tenant-isolation policies. The low-risk fix is to add
+    `.eq('org_id', orgId)` to those reads, which narrows the scan without changing RLS. A set-based policy rewrite
+    (like the utilities one) is the larger fix.
+
+Rerunning only the failures (`--last-failed`) passed 29 of 35, then 2 of 6, then 1 of 4. The rest passed after a fresh
+reset of the isolated database. Three more selector bugs surfaced and were fixed:
+
+- property name matched both the heading and the route announcer;
+- `getByText('101')` also matched an organisation name whose timestamp contained 101;
+- the Status filter is a client-side navigation, which `networkidle` does not wait for. The test now waits for the
+  URL.
+
+**Rule:** reset the isolated test database before a full browser run, and keep the full run for CI or a quiet machine.
+
+**Lane 2 on this laptop (2026-11-19).** The dev server is still not viable here, even for 31 tests.
+
+- A cold `next dev` start took over 120 s; the lane now allows 10 minutes.
+- Full lane 2: 3 passed, 27 failed in 1.6 h. All but one failure were timeouts or aborted requests.
+- The one assertion failure was real: the cemetery demo spec predated migrations 205 and 212. It was fixed, and the spec
+  then passed alone (2/2, 36 min). It covers all eleven workflows, the public site, the holder portal, a forged webhook
+  signature (401), and database, audit and permission checks.
+- A security-focused rerun (compliance, lease workflow, auth security): 5 of 12 passed. They were cross-organisation
+  isolation, the sign-in rate limit, and three lease rules. The other 7 timed out:
+  - tenant compliance scenarios A–E, including a tenant's direct-URL access to another tenant's document;
+  - TOTP enrolment;
+  - two lease-chain tests.
+- Those 7 need the CI workflow (or a machine with more free memory). The database rules behind them are covered by
+  pgTAP (135 files, 2,539 tests). MFA enforcement, MFA ordering and Super Admin separation passed in lane 1.
+
 ## 8. What CI runs on every PR vs. on-demand/nightly
 
 Full E2E against staging is too slow (and too dependent on a persistent seeded environment) to gate every PR. Proposed split, extending the existing `.github/workflows/ci.yml` shape (`DEPLOYMENT.md` §CI: install → format → lint → typecheck → test → build → secret scan):

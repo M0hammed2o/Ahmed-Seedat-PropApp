@@ -7,8 +7,20 @@ import { CemeteryLayoutGrid } from '@/components/cemetery/CemeteryLayoutGrid';
 import { DemoNotice, StatTile } from '@/components/cemetery/StatTile';
 import { getServerSupabaseClient } from '@/lib/supabase/server';
 import { getCemeteryContext } from '@/lib/cemetery/access';
-import { computeCemeteryMetrics, loadCemeteries, loadCemeteryRegister } from '@/lib/cemetery/data';
-import { SALE_STATUS_SWATCH, formatDate, formatZar, tenureTerms } from '@/lib/cemetery/terms';
+import {
+  computeCemeteryMetrics,
+  loadCemeteries,
+  loadCemeteryRegister,
+  sastDate,
+} from '@/lib/cemetery/data';
+import {
+  SALE_STATUS_SWATCH,
+  formatDate,
+  formatZar,
+  reservationExpiry,
+  reservationExpiryText,
+  tenureTerms,
+} from '@/lib/cemetery/terms';
 
 export const dynamic = 'force-dynamic';
 
@@ -70,6 +82,22 @@ export default async function CemeteryOverviewPage({ searchParams }: SearchParam
     .filter((s) => s.balance > 0)
     .sort((a, b) => b.balance - a.balance)
     .slice(0, 6);
+  // Migration 189: reservations ending soon or already lapsed (lapsed unprotected ones are released by the daily
+  // job; held and occupied ones wait for a person).
+  const today = sastDate();
+  const reservationsToReview = register.sites
+    .filter((s) => s.saleStatus === 'reserved')
+    .map((s) => ({
+      site: s,
+      expiry: reservationExpiry({
+        reservedUntil: s.reservedUntil,
+        holdReason: s.reservationHoldReason,
+        occupied: s.burialStatus === 'occupied',
+        today,
+      }),
+    }))
+    .filter((r) => r.expiry.kind !== 'open' && r.expiry.kind !== 'active')
+    .sort((a, b) => (a.site.reservedUntil ?? '').localeCompare(b.site.reservedUntil ?? ''));
   const address = [cemetery.address_line1, cemetery.city, cemetery.province]
     .filter(Boolean)
     .join(', ');
@@ -185,6 +213,27 @@ export default async function CemeteryOverviewPage({ searchParams }: SearchParam
           canManage={ctx.canManage}
         />
       </Panel>
+
+      {reservationsToReview.length > 0 ? (
+        <Panel
+          title="Reservations to review"
+          description="Ending within 14 days or already past their end date. A lapsed reservation is released by the daily run unless it has an expiry hold; one on a site with a burial is never released automatically."
+          bodyClassName="p-0"
+        >
+          <MiniTable
+            empty=""
+            rows={reservationsToReview.map(({ site, expiry }) => ({
+              href: `/cemetery/sites/${site.id}`,
+              cells: [
+                site.reference,
+                site.reservedFor?.name ?? '—',
+                formatDate(site.reservedUntil),
+                reservationExpiryText(expiry),
+              ],
+            }))}
+          />
+        </Panel>
+      ) : null}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel

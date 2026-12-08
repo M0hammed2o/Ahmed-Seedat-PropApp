@@ -7,6 +7,7 @@ import type { PropertyCardData } from '@/components/properties/PropertyCard';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { getServerSupabaseClient } from '@/lib/supabase/server';
 import { fetchAllPages, fetchAllPagesResult } from '@/lib/pagedRead';
+import { visibleOrgIds } from '@/lib/activeOrg';
 import {
   OUTSTANDING_RENT_STATUSES,
   earliestPeriodNeeded,
@@ -125,6 +126,14 @@ export default async function PropertiesPage({ searchParams }: RouteParams) {
         actions={
           <div className="flex items-center gap-2">
             <PropertiesStatusFilterBar selected={statusFilter} />
+            {pickIntent === 'maintenance' ? null : (
+              <Link
+                href="/imports/rental-schedule"
+                className="flex h-9 items-center rounded-xl border border-border px-3.5 text-[13px] font-medium"
+              >
+                Import schedule
+              </Link>
+            )}
             {properties.length > 0 ? addAction : null}
           </div>
         }
@@ -173,7 +182,13 @@ function currency(n: number): string {
 
 async function loadProperties(statusFilter: 'active' | 'archived' | 'all'): Promise<Property[]> {
   const supabase = await getServerSupabaseClient();
-  let query = supabase.from('properties').select('*').order('created_at', { ascending: false });
+  // Explicit org scope (lib/activeOrg.ts): same rows as RLS alone, without scanning every organisation.
+  const orgs = await visibleOrgIds();
+  let query = supabase
+    .from('properties')
+    .select('*')
+    .in('org_id', orgs)
+    .order('created_at', { ascending: false });
   if (statusFilter !== 'all') query = query.eq('status', statusFilter);
   const { data, error } = await query;
   if (error) throw new Error(`Failed to load properties: ${error.message}`);
@@ -196,6 +211,8 @@ async function loadPropertyCards(properties: Property[]): Promise<PropertyCardDa
   if (properties.length === 0) return [];
   const supabase = await getServerSupabaseClient();
   const propertyIds = properties.map((p) => p.id);
+  // Explicit org scope (lib/activeOrg.ts): same rows as RLS alone, without scanning every organisation.
+  const orgs = await visibleOrgIds();
 
   const [unitsResult, leasesResult, coverRowsByProperty] = await Promise.all([
     supabase.from('units').select('id, property_id, status').in('property_id', propertyIds),
@@ -205,6 +222,7 @@ async function loadPropertyCards(properties: Property[]): Promise<PropertyCardDa
         supabase
           .from('leases')
           .select('id, unit_id, rent_amount, status')
+          .in('org_id', orgs)
           .order('id')
           .range(from, to),
     ),
@@ -228,6 +246,7 @@ async function loadPropertyCards(properties: Property[]): Promise<PropertyCardDa
             supabase
               .from('rent_schedules')
               .select('id, lease_id, due_date, amount, status')
+              .in('org_id', orgs)
               .in('status', [...OUTSTANDING_RENT_STATUSES])
               .order('id', { ascending: true })
               .range(from, to),
@@ -239,6 +258,7 @@ async function loadPropertyCards(properties: Property[]): Promise<PropertyCardDa
     rentSchedules.length > 0
       ? await loadPaidCentsByLeasePeriod(supabase, {
           fromPeriod: earliestPeriodNeeded(rentSchedules, '9999-12-31'),
+          orgIds: orgs,
         })
       : new Map<string, number>();
 

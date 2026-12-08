@@ -111,6 +111,14 @@ interface LeaseRow {
   source: string;
   source_document_id: string | null;
   source_application_id: string | null;
+  // Migration 238. Optional so narrower selects still map; defaults keep the ordinary-lease meaning.
+  agreement_basis?: string | null;
+  paperwork_status?: string | null;
+  recurring_rent_invoicing?: boolean | null;
+  rent_amount_excl_vat?: number | null;
+  rent_vat_percent?: number | null;
+  billing_authorised_at?: string | null;
+  agreement_group_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -129,6 +137,17 @@ export function mapLeaseRow(row: LeaseRow): Lease {
     source: row.source as Lease['source'],
     sourceDocumentId: row.source_document_id,
     sourceApplicationId: row.source_application_id,
+    agreementBasis:
+      row.agreement_basis === 'unsigned_agreement' ? 'unsigned_agreement' : 'standard',
+    paperworkStatus:
+      row.paperwork_status === 'pending' || row.paperwork_status === 'on_file'
+        ? row.paperwork_status
+        : null,
+    recurringRentInvoicing: row.recurring_rent_invoicing ?? true,
+    rentAmountExclVat: row.rent_amount_excl_vat == null ? null : Number(row.rent_amount_excl_vat),
+    rentVatPercent: row.rent_vat_percent == null ? null : Number(row.rent_vat_percent),
+    billingAuthorisedAt: row.billing_authorised_at ?? null,
+    agreementGroupId: row.agreement_group_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

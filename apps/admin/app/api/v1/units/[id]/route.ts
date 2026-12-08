@@ -132,7 +132,23 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
           error: {
             code: 'unit_status_derived',
             message:
-              'A unit becomes occupied automatically once a lease is activated for it -- it cannot be set directly.',
+              'A unit becomes occupied automatically when a lease is activated or an occupancy is recorded for it -- it cannot be set directly.',
+          },
+        },
+        { status: 400 },
+      );
+    }
+
+    if (parsed.data.status === 'maintenance' && existing.status === 'occupied') {
+      // Migration 233: a unit can be occupied without a lease (a recorded occupancy). Occupancy
+      // and maintenance work are tracked independently (maintenance tickets), so an occupied unit
+      // keeps its occupied status rather than being flipped to "maintenance".
+      return NextResponse.json(
+        {
+          error: {
+            code: 'unit_status_derived',
+            message:
+              'This unit is occupied. Log the work as a maintenance ticket instead; to mark it under maintenance, end the lease or occupancy first.',
           },
         },
         { status: 400 },
@@ -181,7 +197,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
           error: {
             code: 'unit_status_derived',
             message:
-              'This unit is occupied by an active lease -- end the lease to make it vacant, rather than setting the status directly.',
+              'This unit is occupied by an active lease or a recorded occupancy -- end it to make the unit vacant, rather than setting the status directly.',
           },
         },
         { status: 400 },

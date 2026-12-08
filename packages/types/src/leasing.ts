@@ -81,6 +81,17 @@ export interface Lease {
   source: LeaseSource;
   sourceDocumentId: string | null;
   sourceApplicationId: string | null;
+  /** Migration 238 (TD-99): 'unsigned_agreement' = a rental agreement recorded for billing without a
+   *  signed lease document; startDate is then the confirmed billing start. */
+  agreementBasis?: 'standard' | 'unsigned_agreement';
+  /** Unsigned agreements only: whether the signed lease is now on file. */
+  paperworkStatus?: 'pending' | 'on_file' | null;
+  /** false = no automatic rent schedules (utility and manual invoices still work). */
+  recurringRentInvoicing?: boolean;
+  rentAmountExclVat?: number | null;
+  rentVatPercent?: number | null;
+  billingAuthorisedAt?: string | null;
+  agreementGroupId?: string | null;
   createdAt: string;
   updatedAt: string;
 }

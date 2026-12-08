@@ -28,14 +28,12 @@ export async function POST(request: NextRequest) {
   // (an attacker signed in as themselves trying many codes; the same attacker trying many
   // accounts from one IP), on top of the RPC's own per-invitation failed_attempt_count lockout.
   const limitedByUser = await rateLimitOrRespond(
-    supabase,
     `tenant-invitation-accept:user:${user.id}`,
     15,
     60,
   );
   if (limitedByUser) return limitedByUser;
   const limitedByIp = await rateLimitOrRespond(
-    supabase,
     `tenant-invitation-accept:ip:${resolveTrustedClientIp(request)}`,
     30,
     60,

@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { applyRouteRateLimit } from '@/lib/applyRateLimit';
 import { getServerSupabaseClient } from '@/lib/supabase/server';
 import { safeErrorMessage } from '@/lib/safeError';
 
@@ -34,8 +35,10 @@ interface TokenApplicationRow {
  * plain anon-key client (getServerSupabaseClient() with no session present resolves to exactly
  * that) since there is deliberately no auth.users identity for an applicant to sign in as.
  */
-export async function GET(_request: NextRequest, { params }: RouteParams) {
+export async function GET(request: NextRequest, { params }: RouteParams) {
   const { token } = await params;
+  const limited = await applyRouteRateLimit(request, token);
+  if (limited) return limited;
   const supabase = await getServerSupabaseClient();
 
   const { data, error } = await supabase

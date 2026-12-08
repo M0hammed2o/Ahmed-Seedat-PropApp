@@ -95,6 +95,14 @@ export default defineConfig({
       SMART_UTILITY_AUTO_SUBMISSION_ENABLED: '',
       SMART_UTILITY_TENANT_STATEMENTS_ENABLED: '',
       SMART_UTILITY_CREDENTIALS_KEY: '',
+      // Cemetery product demo (e2e/cemetery-product-demo.spec.ts): test-only values, never real secrets. The cron secret
+      // is overridden so the e2e server never uses the one in .env.local. Portal test codes and test payments are
+      // refused by the code in a production build regardless of these flags.
+      CRON_JOB_SECRET: 'e2e-cron-secret-not-a-real-secret',
+      CEMETERY_SMS_WEBHOOK_SECRET: 'e2e-sms-webhook-secret-not-real',
+      CEMETERY_PORTAL_TEST_CODES: 'true',
+      CEMETERY_MOCK_PAYMENTS: 'true',
+      CEMETERY_MESSAGING_LIVE: '',
     },
   },
 });

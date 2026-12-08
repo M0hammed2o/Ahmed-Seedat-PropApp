@@ -7,6 +7,7 @@ import { getPlatformOrganizationDetail } from '@/lib/superAdmin';
 import { writeAuditEvent } from '@/lib/audit';
 import { OrganizationActionsPanel } from '@/components/organizations/OrganizationActionsPanel';
 import { BillingPanel } from '@/components/organizations/BillingPanel';
+import { CommercialArrangementPanel } from '@/components/organizations/CommercialArrangementPanel';
 import { SupportSessionControl } from '@/components/organizations/SupportSessionControl';
 import { UsagePanel } from '@/components/organizations/UsagePanel';
 import { AuditLogPanel } from '@/components/organizations/AuditLogPanel';
@@ -166,6 +167,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
       />
 
       <BillingPanel orgId={detail.orgId} currentUserRole={session.role} />
+      <CommercialArrangementPanel orgId={detail.orgId} currentUserRole={session.role} />
 
       <UsagePanel
         periodStart={detail.currentPeriodUsage.periodStart}

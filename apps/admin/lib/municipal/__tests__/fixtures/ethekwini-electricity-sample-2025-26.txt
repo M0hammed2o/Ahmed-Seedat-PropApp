@@ -1,0 +1,70 @@
+# Public sample: "ELECTRICITY ACCOUNT SAMPLE", eThekwini Municipality Energy Management Directorate
+# Tariff Booklet 2025/26 (effective 1 July 2025), https://www.durban.gov.za/uploads/0000/13/2025/10/27/tarrif-booklet-2025-26.pdf
+# Text extracted verbatim (pdftotext -layout) from the official PDF; account numbers are the municipality's own xxxx placeholders.
+# Electricity portion of the bill only. No real account data.
+ELECTRICITY ACCOUNT SAMPLE
+
+Name &                Tax Invoice No. : xxxxxxxxxxx                   Tax Invoice                                                           
+Address                                                                                                                                     
+                                Mr XXXXXXX                         THE METRO BILL                                                           
+(for correspondence)            PO BOX 16                          REVENUE DEPARTMENT                                                       
+                                DURBAN                             PO Box 828, Durban, 4000
+                                4000                               Tel: (031) 324 5000 Fax: (031)324 5111
+                                                                   E-mail: revline@durban.gov.za
+                                                                   Web: www.durban.gov.za
+                                                                   Council VAT Registration No.: 488 019 3505
+
+                                                                                                                                            
+
+                      Your Bill Details       Account Number        VAT Number              Guarantee (R)       Deposit (R)
+
+                               Date              xxxxxxxxxx                N/A                       0.00         3, 100.00
+
+                           2025/08/21
+
+                      Reference                                    Details                                      Amount (R)                  
+                                                                                                                                            
+                                              Balance brought forward                                           1,035.11                    
+                                                                                                                                            
+                                              Payment - Thank you (D/Delay "01")                                1,100.00Cr                  
+                                                                                                                                            
+                                              Sub - total                                                       64.89Cr                     
+
+                                              Current month's charges (from detailed invoices) 600,15                                       
+                                                                                                                                            
+                                              VAT                                                               90,02
+
+                                              Total current month's charges                                     690,17
+
+                                              To t a l                                                          625,28
+
+                                                                                                                            Page 1 of 2
+
+                      Current month's charges payable by 2025/09/12
+                      Dear customer, VAT rate increases to 15% e ective 1 April 2025. This is
+
+                      subsequent to the announcement made by National Treasury.
+
+                      Business And Residential Electricity
+
+This is the           Reference - xxxxxxx , 4031 , DURBAN
+tariff.
+Scale 3 & 4           Residential 1 Phase - Scale 4
+apply to
+residences            CT Ratio       1 . 00000           VT Ratio   1 . 00000               Installed Capacity                              
+while scale                                                                                                                                 
+1 is for              Meter No. Register      Previous Meter Reading Currents Meter Reading Reading                         Usage           
+business                                                                                                                                    
+uansed.general                                     Date    Reading          Date            Reading Constant                                
+                                                                                                                                            
+                      xxxxxxxx Energy 2025/07/18 24556 . 00000 2025/08/15 24739 .00000 1.00                     183.00 kWh                  
+                                                                                                                                            
+                      Service from 2025/07/18 to 2025/08/15 28 days Daily Average: 4.82 kWh/day                                             
+
+                      Description                                                    Units  Rate (R)            Amount (R)
+
+                      Energy charge                                 183 . 00000 kWh         3,2795 kWh          600,15*
+
+                      VAT Raised items marked with ASTERISK (*)                                                 90,02
+
+                                                                                                                               Page 2 of 2

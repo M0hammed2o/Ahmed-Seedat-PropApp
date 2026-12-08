@@ -73,7 +73,11 @@ describeIfSupabase('dispatchWhatsApp (real local Supabase integration)', () => {
       .single();
     expect(data.to_number).toBe('+27821234567');
     expect(data.template_name).toBe('payment_received_confirmation');
-    expect(data.status).toBe('queued');
+    // Outbox (migration 221): a message the provider accepted is recorded 'sent' (with its provider id
+    // and the retry payload cleared); before 2026-11-22 it stayed 'queued' until Meta's status callback.
+    expect(data.status).toBe('sent');
+    expect(data.provider_message_id).toBeTruthy();
+    expect(data.payload).toBeNull();
     expect(data.direction).toBe('outbound');
   });
 

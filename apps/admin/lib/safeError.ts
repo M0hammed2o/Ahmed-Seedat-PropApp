@@ -32,6 +32,35 @@ const KNOWN_SAFE_PREFIXES = [
   // archive_property()/restore_property()'s own raised messages.
   'property_has_active_leases:',
   'property_not_archived:',
+  // Occupancy without a lease (migration 233) and rental-schedule imports (234): every message
+  // after these prefixes is written for end users in the SQL itself.
+  'unit_has_current_occupancy:',
+  'unit_already_occupied:',
+  'unit_archived:',
+  'occupancy_unit_mismatch:',
+  'occupancy_closed:',
+  'invalid_units:',
+  'invalid_balance:',
+  'invalid_field:',
+  'invalid_plan:',
+  'invalid_rows:',
+  'import_not_staged:',
+  'import_not_committed:',
+  // Rental agreements without a signed lease (migration 238, TD-99).
+  'occupancy_not_verified:',
+  'rent_tracking_backdated:',
+  'rent_vat_required:',
+  'rent_tracking_already_started:',
+  'unit_already_leased:',
+  // Accounting cutover (migration 239, TD-100).
+  'cutover_not_draft:',
+  'cutover_not_approved:',
+  'cutover_changed:',
+  'cutover_blocked:',
+  'cutover_not_posted:',
+  'cutover_in_use:',
+  'opening_balance_locked:',
+  'opening_credit_locked:',
 ];
 
 export function safeErrorMessage(

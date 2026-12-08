@@ -4,6 +4,7 @@ import { TenantsFilterClient } from '@/components/tables/TenantsFilterClient';
 import { Button } from '@/components/ui/Button';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { getServerSupabaseClient } from '@/lib/supabase/server';
+import { visibleOrgIds } from '@/lib/activeOrg';
 import { mapTenantRow, pickCurrentLease, type TenancyContext } from '@/lib/leasing';
 import { deriveTenantPortalStatus } from '@/lib/tenantPortalStatus';
 import type { TenantPortalStatusResult } from '@/lib/tenantPortalStatus';
@@ -124,6 +125,8 @@ interface TenantWithTenancyRow {
 
 async function loadTenants(): Promise<TenantWithTenancy[]> {
   const supabase = await getServerSupabaseClient();
+  // Explicit org scope (lib/activeOrg.ts): same rows as RLS alone, without scanning every organisation.
+  const orgs = await visibleOrgIds();
   const { data, error } = await supabase
     .from('tenants')
     .select(
@@ -131,6 +134,7 @@ async function loadTenants(): Promise<TenantWithTenancy[]> {
       lease_tenants(leases(id, status, start_date, end_date, rent_amount, rent_frequency, unit_id, units(unit_label, properties(id, nickname)))),
       tenant_invitations(accepted_at, revoked_at, expires_at, created_at)`,
     )
+    .in('org_id', orgs)
     .order('created_at', { ascending: false });
   if (error) throw new Error(`Failed to load tenants: ${error.message}`);
 

@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { staffActivateSchema } from '@propvault/validation';
 import { RATE_LIMITS } from '@propvault/config';
-import { getServerSupabaseClient, getServiceRoleClient } from '@/lib/supabase/server';
+import { getServerSupabaseClient } from '@/lib/supabase/server';
 import { rateLimitOrRespond } from '@/lib/rateLimit';
 import { resolveTrustedClientIp } from '@/lib/clientIp';
 
@@ -46,12 +46,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const serviceClient = getServiceRoleClient();
   const limited = await rateLimitOrRespond(
-    serviceClient,
     `staff-activate-ip:${resolveTrustedClientIp(request)}`,
     RATE_LIMITS.staffActivationAttemptsPerMinute,
     60,
+    { failClosed: true },
   );
   if (limited) return limited;
 

@@ -35,7 +35,10 @@ export default tseslint.config(
     },
     rules: {
       ...reactHooks.configs.recommended.rules,
-      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
+      ],
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/consistent-type-imports': 'error',
       'import/no-cycle': ['error', { ignoreExternal: true }],
@@ -56,6 +59,13 @@ export default tseslint.config(
     files: ['**/public/sw.js'],
     languageOptions: {
       globals: globals.serviceworker,
+    },
+  },
+  {
+    // Embeddable widgets that run on a customer's own website (public/embed), in an ordinary browser page.
+    files: ['**/public/embed/*.js'],
+    languageOptions: {
+      globals: globals.browser,
     },
   },
   {

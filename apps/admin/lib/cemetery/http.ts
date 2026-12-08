@@ -11,7 +11,7 @@ import { getCemeteryContext, type CemeteryContext } from '@/lib/cemetery/access'
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function requireCemeteryApi(
-  need: 'manage' | 'payments',
+  need: 'read' | 'manage' | 'payments',
 ): Promise<
   { supabase: SupabaseClient; user: User; ctx: CemeteryContext } | { response: NextResponse }
 > {

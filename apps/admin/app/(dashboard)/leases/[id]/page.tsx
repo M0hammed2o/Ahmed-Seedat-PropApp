@@ -20,6 +20,10 @@ import { LeaseRentScheduleClient } from '@/components/leases/LeaseRentScheduleCl
 import { LeaseActions } from '@/components/leases/LeaseActions';
 import { DepositPanel } from '@/components/leases/DepositPanel';
 import { LeaseOccupantsPanel } from '@/components/leases/LeaseOccupantsPanel';
+import {
+  RentalAgreementPanel,
+  type RentalAgreementView,
+} from '@/components/leases/RentalAgreementPanel';
 import { ADMIN_DEMO_MODE } from '@/lib/demoMode';
 import type { LeaseRow } from '@/components/tables/LeasesTable';
 
@@ -182,6 +186,54 @@ export default async function LeaseDetailPage({ params }: RouteParams) {
   if (tlError) throw new Error(`Failed to load trust ledger: ${tlError.message}`);
   const trustLedger = tlRow ? mapTrustLedgerRow(tlRow) : null;
 
+  // TD-99 (238): a rental agreement recorded without a signed lease.
+  let agreement: RentalAgreementView | null = null;
+  let canManageBilling = false;
+  if (lease.agreementBasis === 'unsigned_agreement') {
+    const raw = leaseRow as unknown as {
+      rent_tracking_start_date: string | null;
+      agreement_group_id: string | null;
+    };
+    const [siblingsResult, ops, fin] = await Promise.all([
+      raw.agreement_group_id
+        ? supabase
+            .from('leases')
+            .select('id, rent_amount_excl_vat, units(unit_label)')
+            .eq('agreement_group_id', raw.agreement_group_id)
+            .neq('id', id)
+        : Promise.resolve({ data: [] as unknown[] }),
+      lease.propertyId
+        ? supabase.rpc('has_property_operations_write', { p_property_id: lease.propertyId })
+        : Promise.resolve({ data: false }),
+      lease.propertyId
+        ? supabase.rpc('has_property_finance_write', { p_property_id: lease.propertyId })
+        : Promise.resolve({ data: false }),
+    ]);
+    canManageBilling = canEdit && ops.data === true && fin.data === true;
+    agreement = {
+      leaseId: lease.id,
+      billingStartsOn: lease.startDate,
+      billingAuthorisedAt: lease.billingAuthorisedAt ?? null,
+      paperworkStatus: lease.paperworkStatus ?? null,
+      recurringRentInvoicing: lease.recurringRentInvoicing ?? true,
+      rentTrackingStartDate: raw.rent_tracking_start_date,
+      rentAmount: Number(lease.rentAmount),
+      rentAmountExclVat: lease.rentAmountExclVat ?? null,
+      rentVatPercent: lease.rentVatPercent ?? null,
+      siblings: (
+        (siblingsResult.data ?? []) as Array<{
+          id: string;
+          rent_amount_excl_vat: number | null;
+          units: { unit_label: string } | null;
+        }>
+      ).map((r) => ({
+        leaseId: r.id,
+        unitLabel: r.units?.unit_label ?? 'Unit',
+        carriesRent: Number(r.rent_amount_excl_vat ?? 0) > 0,
+      })),
+    };
+  }
+
   return (
     <LeaseDetailView
       lease={lease}
@@ -190,6 +242,8 @@ export default async function LeaseDetailPage({ params }: RouteParams) {
       leaseTenants={leaseTenants}
       rentSchedule={rentSchedule}
       trustLedger={trustLedger}
+      agreement={agreement}
+      canManageBilling={canManageBilling}
     />
   );
 }
@@ -201,6 +255,8 @@ function LeaseDetailView({
   leaseTenants,
   rentSchedule,
   trustLedger,
+  agreement = null,
+  canManageBilling = false,
 }: {
   lease: LeaseRow;
   canEdit: boolean;
@@ -208,6 +264,8 @@ function LeaseDetailView({
   leaseTenants: LeaseTenant[];
   rentSchedule: RentSchedule[];
   trustLedger: TrustLedger | null;
+  agreement?: RentalAgreementView | null;
+  canManageBilling?: boolean;
 }) {
   const backHref = lease.propertyId
     ? `/properties/${lease.propertyId}/units/${lease.unitId}`
@@ -245,18 +303,29 @@ function LeaseDetailView({
                       </Button>
                     </Link>
                   ) : null}
-                  <Link href={`/leases/${lease.id}/edit`}>
-                    <Button variant="secondary" size="sm">
-                      Edit
-                    </Button>
-                  </Link>
+                  {/* An unsigned agreement's rent and billing start change only through its
+                      billing settings (238 guard), so the generic editor is not offered. */}
+                  {agreement ? null : (
+                    <Link href={`/leases/${lease.id}/edit`}>
+                      <Button variant="secondary" size="sm">
+                        Edit
+                      </Button>
+                    </Link>
+                  )}
                 </div>
               ) : undefined
             }
           />
         </div>
-        <div className="mt-1">
+        <div className="mt-1 flex flex-wrap items-center gap-2">
           <StatusBadge presentation={LEASE_STATUS_PRESENTATION[lease.status]} />
+          {agreement ? (
+            <span className="rounded-full border border-light-border px-2 py-0.5 text-xs text-light-textSecondary dark:border-dark-border dark:text-dark-textSecondary">
+              {agreement.paperworkStatus === 'on_file'
+                ? 'Rental agreement · signed lease on file'
+                : 'Rental agreement · no signed lease yet'}
+            </span>
+          ) : null}
         </div>
       </div>
 
@@ -269,7 +338,9 @@ function LeaseDetailView({
             </dd>
           </div>
           <div>
-            <dt className="text-light-textMuted dark:text-dark-textMuted">Start date</dt>
+            <dt className="text-light-textMuted dark:text-dark-textMuted">
+              {agreement ? 'Billing starts' : 'Start date'}
+            </dt>
             <dd className="mt-0.5 text-light-textPrimary dark:text-dark-textPrimary">
               {lease.startDate}
             </dd>
@@ -301,6 +372,14 @@ function LeaseDetailView({
           </div>
         </dl>
       </Panel>
+
+      {agreement ? (
+        <RentalAgreementPanel
+          agreement={agreement}
+          canManageBilling={canManageBilling}
+          canEdit={canEdit}
+        />
+      ) : null}
 
       <Panel title="Tenants">
         {leaseTenants.length === 0 ? (

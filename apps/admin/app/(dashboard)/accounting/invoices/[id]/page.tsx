@@ -266,6 +266,8 @@ function InvoiceDetailView({
   canWrite: boolean;
 }) {
   const isManual = invoice.source === 'manual';
+  // Opening balances (migration 239) are corrected by reversing their cutover, never voided here.
+  const isOpeningBalance = invoice.source === 'opening_balance';
   const isDraft = invoice.status === 'draft';
   const isVoid = Boolean(invoice.voidedAt);
   // Unified invoice-payment ledger (migration 20260101000158): a reversed payment never counts
@@ -536,7 +538,7 @@ function InvoiceDetailView({
         </Panel>
       ) : null}
 
-      {canWrite && !isVoid && !hasActivePayments ? (
+      {canWrite && !isVoid && !hasActivePayments && !isOpeningBalance ? (
         <div className="print:hidden">
           <VoidInvoiceButton invoiceId={invoice.id} />
         </div>

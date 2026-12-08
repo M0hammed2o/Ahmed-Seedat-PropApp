@@ -94,8 +94,9 @@ test('a new user can log in, create an organization, and create a property', asy
   // A longer explicit timeout than the 5s default: the property detail page has its own
   // client-side data fetch behind a loading skeleton, and dev-mode Turbopack recompiles each
   // route on first visit (visible as repeated "[Fast Refresh] rebuilding" during this session's
-  // debugging) -- both add real latency this assertion needs to tolerate.
-  await expect(page.getByText(propertyName)).toBeVisible({ timeout: 15_000 });
+  // debugging) -- both add real latency this assertion needs to tolerate. The heading, not bare
+  // text: the name also appears in Next.js's route announcer once the page settles.
+  await expect(page.getByRole('heading', { name: propertyName })).toBeVisible({ timeout: 15_000 });
 
   // Cross-tenant leakage sanity check (TESTING.md §7): the properties list, scoped to this
   // brand-new org, must show only what this org actually owns -- a single-entry list here is

@@ -19,7 +19,7 @@ interface PhotoRow {
   createdAt: string;
 }
 
-const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
+const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // the server's limit (lib/uploadLimits.ts, TD-116)
 const ACCEPTED_TYPES = 'image/jpeg,image/png,image/heic,image/webp';
 
 export function PropertyPhotosPanel({
@@ -59,7 +59,7 @@ export function PropertyPhotosPanel({
     try {
       for (const file of Array.from(files)) {
         if (file.size > MAX_FILE_SIZE_BYTES) {
-          setError(`${file.name} is larger than 10MB — skipped.`);
+          setError(`${file.name} is larger than 10 MB — skipped.`);
           continue;
         }
         const form = new FormData();
@@ -136,7 +136,7 @@ export function PropertyPhotosPanel({
             className="block text-sm text-foreground"
           />
           <p className="mt-1 text-[11px] text-muted-foreground">
-            JPEG, PNG, WebP, or HEIC, up to 10MB each. On a phone, this can also open the camera.
+            JPEG, PNG, WebP, or HEIC, up to 10 MB each. On a phone, this can also open the camera.
           </p>
           {uploading ? <p className="mt-1 text-xs text-muted-foreground">Uploading…</p> : null}
         </div>

@@ -31,6 +31,9 @@ export interface ProvisionStaffMemberInput {
 
 export type StaffProvisionEmailOutcome = 'activation_sent' | 'notification_sent' | 'send_failed';
 
+/** Provision statuses that may still be sent or resent (never 'activated' or 'revoked'). */
+const PROVISION_IN_FLIGHT = ['pending', 'pending_send_failed', 'awaiting_activation'];
+
 export interface ProvisionStaffMemberResult {
   provisionId: string;
   isExistingActiveUser: boolean;
@@ -187,7 +190,8 @@ export async function sendActivationLink(
     await serviceClient
       .from('organization_staff_provisions')
       .update({ status: 'pending_send_failed' })
-      .eq('id', input.provisionId);
+      .eq('id', input.provisionId)
+      .in('status', PROVISION_IN_FLIGHT);
     return { outcome: 'send_failed', emailDeliveryConfigured: null };
   }
 
@@ -201,8 +205,11 @@ export async function sendActivationLink(
       // before calling this function, so this update never resets a real resend count back down.
     })
     .eq('id', input.provisionId)
+    // Only while the provision is still in flight (twelfth review): a revoke that lands while the
+    // link is being generated must win -- the row is never brought back to 'awaiting_activation'.
+    .in('status', PROVISION_IN_FLIGHT)
     .select('expires_at')
-    .single();
+    .maybeSingle();
 
   if (updateError || !provisionRow) {
     // The GoTrue identity now exists (or was reused) but our own row update failed -- do NOT

@@ -48,6 +48,14 @@ export interface InboundWhatsAppEvent {
    * WHATSAPP.md §4 point 4 requires ("idempotent by provider-assigned message id"). Optional since
    * a mock/test payload may not carry one. */
   providerMessageId?: string;
+  /** Provider message type (Meta: text, image, document, audio, video, sticker, location,
+   * interactive, button, ...). Absent for mock payloads, which are always text. */
+  messageType?: string;
+  /** Present for media messages (image/document/audio/video/sticker). The id is the provider's
+   * media handle; downloading it needs the provider's authenticated media API. */
+  media?: { id?: string; mimeType?: string; caption?: string; filename?: string };
+  /** Provider timestamp of the message (ISO 8601), when the payload carries one. */
+  providerTimestamp?: string;
   rawPayload: unknown;
 }
 
@@ -55,6 +63,11 @@ export interface WhatsAppStatusCallback {
   providerMessageId: string;
   status: Extract<WhatsAppStatus, 'sent' | 'delivered' | 'read' | 'failed'>;
   failureReason?: string;
+  /** Provider error code for a failed status (Meta: errors[0].code, e.g. 131047 = outside the
+   * 24-hour customer-service window, 131026 = undeliverable). */
+  failureCode?: string;
+  /** When the provider says the status change happened (ISO 8601), when the payload carries it. */
+  providerTimestamp?: string;
 }
 
 /** Which parse method a caller should use for a given raw webhook payload -- Meta (and most BSPs)
@@ -73,6 +86,18 @@ export interface WhatsAppProvider {
   classifyWebhookEvent(rawBody: unknown): WhatsAppWebhookEventKind;
   parseInboundEvent(rawBody: unknown): InboundWhatsAppEvent;
   parseStatusCallback(rawBody: unknown): WhatsAppStatusCallback;
+  /** One webhook delivery can batch several messages and/or statuses (Meta: entry[].changes[].
+   * value.{messages,statuses}[]). Splits a payload into single-event payloads, each of which the
+   * classify/parse methods above handle on its own. */
+  splitWebhookPayload(rawBody: unknown): unknown[];
+  /** Download an inbound media item by the provider's media id (2026-11-22). Optional so test fakes
+   * need not implement it; callers treat a missing method as "media download unavailable". */
+  downloadMedia?(mediaId: string): Promise<WhatsAppMediaDownload>;
+}
+
+export interface WhatsAppMediaDownload {
+  bytes: Uint8Array;
+  mimeType: string;
 }
 
 // WHATSAPP.md §1.2's resolution algorithm result shape -- the three branches, never a guess among

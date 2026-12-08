@@ -2,10 +2,9 @@ import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { PdfImage } from './municipalReport';
 import { renderReportPdf } from './municipalReport';
-import { billingPeriodContaining } from './consumption';
 import {
   loadTemplateContext,
-  nextSendDate,
+  upcomingSubmission,
   previewWarnings,
   renderPack,
   type TemplateContext,
@@ -52,10 +51,9 @@ export async function buildPreview(
         ...(draft.includeFields ? { includeFields: normaliseFields(draft.includeFields) } : {}),
       }
     : ctx.template;
-  // Preview the period the NEXT send will cover (the one containing its scheduled date), so the
-  // owner approves the same period that is later sent -- not the last complete one.
-  const scheduledFor = nextSendDate(now, billingDay, leadDays);
-  const period = billingPeriodContaining(scheduledFor, billingDay);
+  // Preview the period the NEXT send will cover -- the same period the daily job's duePeriod()
+  // prepares -- so the owner approves exactly what is later sent.
+  const { period, scheduledFor } = upcomingSubmission(now, billingDay, leadDays);
   const report = await buildReportForProperty(
     serviceClient,
     property,

@@ -14,7 +14,7 @@ import {
 } from '@/components/cemetery/formBits';
 import type { GraveSaleStatus, TenureTerms } from '@/lib/cemetery/terms';
 
-type Panel = 'reserve' | 'withdraw' | 'burial' | 'edit' | 'document' | null;
+type Panel = 'reserve' | 'extend' | 'hold' | 'withdraw' | 'burial' | 'edit' | 'document' | null;
 
 /** Manager actions on one grave site. Each action is a separate, validated database operation. */
 export function SiteActions({
@@ -35,6 +35,8 @@ export function SiteActions({
     widthM: number | null;
     siteType: string;
     notes: string | null;
+    reservedUntil: string | null;
+    reservationHoldReason: string | null;
   };
   purchasers: { id: string; name: string }[];
   terms: TenureTerms;
@@ -84,13 +86,35 @@ export function SiteActions({
           </>
         ) : null}
         {site.saleStatus === 'reserved' ? (
-          <Button
-            size="sm"
-            disabled={busy}
-            onClick={() => run(`/api/v1/cemetery/sites/${site.id}/reservation`, 'DELETE')}
-          >
-            Release reservation
-          </Button>
+          <>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => run(`/api/v1/cemetery/sites/${site.id}/reservation`, 'DELETE')}
+            >
+              Release reservation
+            </Button>
+            <Button size="sm" onClick={() => setOpen(open === 'extend' ? null : 'extend')}>
+              Extend reservation
+            </Button>
+            {site.reservationHoldReason ? (
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  run(`/api/v1/cemetery/sites/${site.id}/reservation`, 'PATCH', {
+                    action: 'release_hold',
+                  })
+                }
+              >
+                Lift expiry hold
+              </Button>
+            ) : (
+              <Button size="sm" onClick={() => setOpen(open === 'hold' ? null : 'hold')}>
+                Hold from expiry
+              </Button>
+            )}
+          </>
         ) : null}
         {site.saleStatus === 'unavailable' ? (
           <Button
@@ -122,6 +146,29 @@ export function SiteActions({
           terms={terms}
           busy={busy}
           onSubmit={(b) => run(`/api/v1/cemetery/sites/${site.id}/reservation`, 'POST', b)}
+        />
+      ) : null}
+      {open === 'extend' ? (
+        <ExtendForm
+          busy={busy}
+          currentUntil={site.reservedUntil}
+          onSubmit={(b) =>
+            run(`/api/v1/cemetery/sites/${site.id}/reservation`, 'PATCH', {
+              action: 'extend',
+              ...b,
+            })
+          }
+        />
+      ) : null}
+      {open === 'hold' ? (
+        <HoldForm
+          busy={busy}
+          onSubmit={(reason) =>
+            run(`/api/v1/cemetery/sites/${site.id}/reservation`, 'PATCH', {
+              action: 'hold',
+              reason,
+            })
+          }
         />
       ) : null}
       {open === 'withdraw' ? (
@@ -240,6 +287,93 @@ function ReserveForm({
             </span>
           ) : null}
         </div>
+      </form>
+    </Box>
+  );
+}
+
+/** Migration 189: move a reservation's end date (today or later). The reason is kept in the site history. */
+function ExtendForm({
+  busy,
+  currentUntil,
+  onSubmit,
+}: {
+  busy: boolean;
+  currentUntil: string | null;
+  onSubmit: (b: { reservedUntil: string; reason: string }) => void;
+}) {
+  const [until, setUntil] = useState('');
+  const [reason, setReason] = useState('');
+  return (
+    <Box title="Extend the reservation">
+      <form
+        className="grid gap-3 sm:grid-cols-3"
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          onSubmit({ reservedUntil: until, reason });
+        }}
+      >
+        <Field label={`New end date${currentUntil ? ` (now ${currentUntil})` : ''}`}>
+          <input
+            type="date"
+            required
+            min={todayIso()}
+            value={until}
+            onChange={(e) => setUntil(e.target.value)}
+            className={inputClass}
+          />
+        </Field>
+        <Field label="Reason (kept in the site history)" className="sm:col-span-2">
+          <input
+            required
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            className={inputClass}
+            maxLength={300}
+          />
+        </Field>
+        <div className="sm:col-span-3">
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            disabled={busy || !until || !reason.trim()}
+          >
+            {busy ? 'Saving…' : 'Extend reservation'}
+          </Button>
+        </div>
+      </form>
+    </Box>
+  );
+}
+
+/** Migration 189: an expiry hold keeps a reservation in place past its end date (the daily job never releases it). */
+function HoldForm({ busy, onSubmit }: { busy: boolean; onSubmit: (reason: string) => void }) {
+  const [reason, setReason] = useState('');
+  return (
+    <Box title="Hold from expiry">
+      <form
+        className="flex flex-col gap-3 sm:flex-row sm:items-end"
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          onSubmit(reason);
+        }}
+      >
+        <Field
+          label="Why must it stay reserved? (e.g. family awaiting estate funds)"
+          className="flex-1"
+        >
+          <input
+            required
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            className={inputClass}
+            maxLength={300}
+          />
+        </Field>
+        <Button type="submit" variant="primary" size="sm" disabled={busy || !reason.trim()}>
+          {busy ? 'Saving…' : 'Place hold'}
+        </Button>
       </form>
     </Box>
   );

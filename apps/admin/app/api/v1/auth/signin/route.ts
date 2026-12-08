@@ -57,17 +57,17 @@ export async function POST(request: NextRequest) {
   const normalizedEmail = parsed.data.email.trim().toLowerCase();
 
   const ipLimited = await rateLimitOrRespond(
-    serviceClient,
     `auth-signin-ip:${ip}`,
     RATE_LIMITS.loginAttemptsPerMinute,
     60,
+    { failClosed: true },
   );
   if (ipLimited) return ipLimited;
   const emailLimited = await rateLimitOrRespond(
-    serviceClient,
     `auth-signin-email:${normalizedEmail}`,
     RATE_LIMITS.loginAttemptsPerMinute,
     60,
+    { failClosed: true },
   );
   if (emailLimited) return emailLimited;
 

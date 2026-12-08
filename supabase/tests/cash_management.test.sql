@@ -48,9 +48,12 @@ select current_setting('pgtap.cash_test.lease_id')::uuid, t.id, true
 from public.tenants t join public.organizations o on o.id = t.org_id
 where o.legal_name = 'Cash Management Test Org' and t.full_name = 'Cash Test Tenant';
 
+reset role; -- fixture: since 241 rent schedules are written only by the database, not the table API
 insert into public.rent_schedules (org_id, lease_id, due_date, amount, status)
 select (select id from public.organizations where legal_name = 'Cash Management Test Org'),
   current_setting('pgtap.cash_test.lease_id')::uuid, '2026-01-01', 10000, 'pending';
+set local role authenticated;
+set local "request.jwt.claim.sub" = 'fb000000-0000-0000-0000-000000000001';
 
 select set_config('pgtap.cash_test.schedule_id', (select id::text from public.rent_schedules limit 1), false);
 

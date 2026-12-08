@@ -24,7 +24,7 @@ export async function POST() {
     );
   }
 
-  const limited = await rateLimitOrRespond(supabase, `legal-consent:user:${user.id}`, 10, 60);
+  const limited = await rateLimitOrRespond(`legal-consent:user:${user.id}`, 10, 60);
   if (limited) return limited;
 
   await recordLegalConsent(user.id);

@@ -1,13 +1,15 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { writeAuditEvent } from './audit';
-import { dispatchEmail } from './emailDispatch';
+import { dispatchEmail, type EmailTemplateName } from './emailDispatch';
+import { getGoverningOfflineArrangement, graceEndDate } from './commercialArrangements';
 import {
   dispatchWhatsApp,
   resolvePropertyLabelForLease,
   resolvePropertyLabelForUnit,
   formatPaymentPeriod,
 } from './whatsappDispatch';
+import type { DispatchWhatsAppResult } from './whatsappDispatch';
 import {
   buildRentPaymentReminderVariables,
   buildRentOverdueNoticeVariables,
@@ -24,6 +26,13 @@ import {
 } from './ownerSummary';
 import { reconcilePortfolioInsights } from './portfolioIntelligence';
 import { notifyPropertyStaff } from './notify';
+import {
+  DEFAULT_TENANT_MESSAGING_SETTINGS,
+  MAX_LEASE_EXPIRY_DAYS_BEFORE,
+  MAX_RENT_DUE_DAYS_BEFORE,
+  daysBetween,
+  loadTenantMessagingSettingsMap,
+} from './tenantMessagingSettings';
 
 /**
  * Daily system-job consolidation (WORKLOG.md this date). The ONE place each scheduled job's real
@@ -82,10 +91,19 @@ export async function runSubscriptionLifecycleJob(
       after: { status: row.new_status, reason: row.reason },
     });
 
-    // Notify the org's principal -- access has just been locked, they need to know why and how
-    // to restore it. Never blocks/fails the run -- same "log, don't throw" boundary as every
-    // other dispatchEmail() call site.
+    // Notify the org's principal -- access has just changed, they need to know why and how to restore it.
+    // Never blocks/fails the run -- same "log, don't throw" boundary as every other dispatchEmail() call
+    // site. An organisation on an approved offline arrangement (TD-112, migration 244) gets messages worded
+    // for a customer who does not pay by card: card checkout is refused while the arrangement governs
+    // billing, so "update your card" or "choose a plan" would be wrong.
+    if (row.new_status !== 'suspended' && row.new_status !== 'overdue') continue;
     try {
+      const offline = await getGoverningOfflineArrangement(serviceClient, row.org_id).catch(
+        () => null,
+      );
+      // 'overdue' from this sweep only ever comes from an ended offline arrangement (card billing reaches
+      // 'overdue' through a failed-payment webhook, which sends its own message).
+      if (row.new_status === 'overdue' && !offline) continue;
       const { data: principal } = await serviceClient
         .from('organization_members')
         .select('user_id')
@@ -96,18 +114,38 @@ export async function runSubscriptionLifecycleJob(
         .maybeSingle();
       if (principal) {
         const { data: authUser } = await serviceClient.auth.admin.getUserById(principal.user_id);
+        const { data: org } = await serviceClient
+          .from('organizations')
+          .select('legal_name, overdue_since')
+          .eq('id', row.org_id)
+          .maybeSingle();
+        const message: { templateName: EmailTemplateName; templateVars: Record<string, unknown> } =
+          offline
+            ? row.new_status === 'overdue'
+              ? {
+                  templateName: 'offline_arrangement_ended',
+                  templateVars: {
+                    legalName: org?.legal_name,
+                    endsOn: offline.endsOn,
+                    graceUntil: graceEndDate(org?.overdue_since ?? null),
+                  },
+                }
+              : {
+                  templateName: 'offline_arrangement_suspended',
+                  templateVars: { legalName: org?.legal_name, endsOn: offline.endsOn },
+                }
+            : { templateName: 'subscription_suspended', templateVars: { reason: row.reason } };
         await dispatchEmail(serviceClient, {
           orgId: row.org_id,
           toAddress: authUser?.user?.email ?? null,
-          templateName: 'subscription_suspended',
-          templateVars: { reason: row.reason },
+          ...message,
           relatedEntityType: 'organizations',
           relatedEntityId: row.org_id,
           actorUserId: null,
         });
       }
     } catch (err) {
-      console.error('[emailDispatch] subscription_suspended dispatch failed', err);
+      console.error('[emailDispatch] subscription lifecycle dispatch failed', err);
     }
   }
 
@@ -135,11 +173,18 @@ export async function runSubscriptionLifecycleJob(
         .maybeSingle();
       if (principal) {
         const { data: authUser } = await serviceClient.auth.admin.getUserById(principal.user_id);
+        // An approved trial (TD-112) cannot be continued by card checkout while it governs billing.
+        const approvedTrial = await getGoverningOfflineArrangement(serviceClient, org.org_id).catch(
+          () => null,
+        );
         await dispatchEmail(serviceClient, {
           orgId: org.org_id,
           toAddress: authUser?.user?.email ?? null,
-          templateName: 'trial_expiring_soon',
-          templateVars: { legalName: org.legal_name, trialEndsAt: org.trial_ends_at },
+          templateName: approvedTrial ? 'offline_trial_ending' : 'trial_expiring_soon',
+          templateVars: {
+            legalName: org.legal_name,
+            trialEndsAt: approvedTrial ? approvedTrial.endsOn : org.trial_ends_at,
+          },
           relatedEntityType: 'organizations',
           relatedEntityId: org.org_id,
           actorUserId: null,
@@ -192,6 +237,46 @@ export async function runStaleCheckoutExpiryJob(
   });
   if (error) throw new Error(error.message);
   return { expired: (data as number) ?? 0 };
+}
+
+// ============================================================
+// 1c. Cemetery reservation expiry (TD-83, migration 189)
+// ============================================================
+export interface CemeteryReservationExpiryJobResult {
+  /** Lapsed, unprotected reservations released today (the sites are available again). */
+  expired: number;
+  /** Lapsed reservations kept because a manager placed an expiry hold. */
+  held: number;
+  /** Lapsed reservations on sites with a burial recorded: never released automatically. */
+  needsReview: number;
+  /** True when CEMETERY_RESERVATION_EXPIRY_DISABLED=true switched the sweep off. */
+  disabled?: boolean;
+}
+
+/**
+ * cemetery_expire_reservations() (migration 189): releases every reservation whose end date has
+ * passed (South African business date) in cemetery-enabled organisations, unless a manager placed
+ * an expiry hold or the site has a burial recorded -- those are counted, never released. Each
+ * release is written to the site's immutable history (`reservation_expired`) and audit_events by
+ * the database itself. Idempotent; reservations without an end date never expire.
+ *
+ * Kill switch: CEMETERY_RESERVATION_EXPIRY_DISABLED=true skips the sweep (the database rollback
+ * refuses once expiry history exists, so this is the operational off switch).
+ */
+export async function runCemeteryReservationExpiryJob(
+  serviceClient: SupabaseClient,
+): Promise<CemeteryReservationExpiryJobResult> {
+  if (process.env.CEMETERY_RESERVATION_EXPIRY_DISABLED === 'true') {
+    return { expired: 0, held: 0, needsReview: 0, disabled: true };
+  }
+  const { data, error } = await serviceClient.rpc('cemetery_expire_reservations');
+  if (error) throw new Error(error.message);
+  const rows = (data ?? []) as { outcome: 'expired' | 'held' | 'occupied_needs_review' }[];
+  return {
+    expired: rows.filter((r) => r.outcome === 'expired').length,
+    held: rows.filter((r) => r.outcome === 'held').length,
+    needsReview: rows.filter((r) => r.outcome === 'occupied_needs_review').length,
+  };
 }
 
 // ============================================================
@@ -396,12 +481,40 @@ export async function runComplianceReminderJob(
 //    confirmation" instruction.
 // ============================================================
 export interface PaymentAndLeaseReminderJobResult {
+  /** Schedules marked overdue by date this run (DATA-01, migration 218); null if marking failed. */
+  rentSchedulesMarkedOverdue: number | null;
   rentRemindersSent: number;
   rentOverdueNoticesSent: number;
   leaseExpiryRemindersSent: number;
 }
 
+/**
+ * Whether a reminder's "sent" marker (rent_reminder_sent_at / overdue_notice_sent_at /
+ * expiry_reminder_sent_at) may be stamped after a dispatch attempt. Audit 2026-11-21
+ * (docs/WHATSAPP_AI_AUDIT.md WA-07): the marker used to be stamped unconditionally, so a provider
+ * outage, an unapproved template or an exception permanently used up that schedule's only reminder.
+ * Now it is stamped when the message went out, was already sent, or can never be sent as things
+ * stand (no/invalid phone, or the recipient or org opted out) -- and left unstamped for transient
+ * failures, so the next daily run retries. An exception (null) is treated as transient.
+ */
+export function reminderOutcomeIsFinal(result: DispatchWhatsAppResult | null): boolean {
+  if (!result) return false;
+  if (result.sent) return true;
+  return (
+    result.reason === 'already_sent' ||
+    result.reason === 'no_phone' ||
+    result.reason === 'invalid_phone' ||
+    result.reason === 'preference_disabled' ||
+    result.reason === 'opted_out' ||
+    // Migration 221: the outbox now owns a transient failure (retry with backoff, then a
+    // dead letter that staff can re-queue), and consent is a standing decision.
+    result.reason === 'queued_for_retry' ||
+    result.reason === 'consent_required'
+  );
+}
+
 interface PrimaryTenantContact {
+  tenantId: string;
   phone: string | null;
   userId: string | null;
   fullName: string | null;
@@ -413,17 +526,27 @@ async function resolvePrimaryTenantContact(
 ): Promise<PrimaryTenantContact | null> {
   const { data } = await serviceClient
     .from('lease_tenants')
-    .select('tenants(phone, user_id, full_name)')
+    .select('tenants(id, phone, user_id, full_name)')
     .eq('lease_id', leaseId)
     .eq('is_primary', true)
     .maybeSingle();
   const tenant = (
     data as unknown as {
-      tenants: { phone: string | null; user_id: string | null; full_name: string | null } | null;
+      tenants: {
+        id: string;
+        phone: string | null;
+        user_id: string | null;
+        full_name: string | null;
+      } | null;
     } | null
   )?.tenants;
   if (!tenant) return null;
-  return { phone: tenant.phone, userId: tenant.user_id, fullName: tenant.full_name };
+  return {
+    tenantId: tenant.id,
+    phone: tenant.phone,
+    userId: tenant.user_id,
+    fullName: tenant.full_name,
+  };
 }
 
 // V1 launch-completion pass (WORKLOG.md this date): the overdue/expiring RPC rows below
@@ -459,14 +582,39 @@ async function resolvePropertyIdForUnit(
 export async function runPaymentAndLeaseReminderJob(
   serviceClient: SupabaseClient,
 ): Promise<PaymentAndLeaseReminderJobResult> {
+  // DATA-01 (migration 218): mark unpaid, past-due rent overdue BY DATE before the sweep below reads
+  // status = 'overdue'. Until 218, only a payment event ever set that status, so this sweep found
+  // nothing for tenants who simply had not paid. A failure is logged and the reminders still run.
+  let rentSchedulesMarkedOverdue: number | null = null;
+  const marked = await serviceClient.rpc('mark_overdue_rent_schedules');
+  if (marked.error) {
+    console.error('[systemJobs] mark_overdue_rent_schedules failed', marked.error.message);
+  } else {
+    rentSchedulesMarkedOverdue = Number(marked.data ?? 0);
+  }
+
+  // Each organisation chooses which reminders run and how far ahead (tenant_messaging_settings,
+  // migration 219; no row = the original 3 / 30 day behaviour). The widest windows are fetched and
+  // filtered per organisation; a row filtered out is NOT stamped, so it is reconsidered tomorrow.
   const [dueSoonResult, overdueResult, expiringResult] = await Promise.all([
-    serviceClient.rpc('rent_schedules_due_soon', { p_within_days: 3 }),
+    serviceClient.rpc('rent_schedules_due_soon', { p_within_days: MAX_RENT_DUE_DAYS_BEFORE }),
     serviceClient.rpc('rent_schedules_overdue_unreminded'),
-    serviceClient.rpc('leases_expiring_unreminded', { p_within_days: 30 }),
+    serviceClient.rpc('leases_expiring_unreminded', {
+      p_within_days: MAX_LEASE_EXPIRY_DAYS_BEFORE,
+    }),
   ]);
   if (dueSoonResult.error) throw new Error(dueSoonResult.error.message);
   if (overdueResult.error) throw new Error(overdueResult.error.message);
   if (expiringResult.error) throw new Error(expiringResult.error.message);
+
+  const today = new Date().toISOString().slice(0, 10);
+  const settingsByOrg = await loadTenantMessagingSettingsMap(serviceClient, [
+    ...((dueSoonResult.data ?? []) as { org_id: string }[]).map((r) => r.org_id),
+    ...((overdueResult.data ?? []) as { org_id: string }[]).map((r) => r.org_id),
+    ...((expiringResult.data ?? []) as { org_id: string }[]).map((r) => r.org_id),
+  ]);
+  const settingsFor = (orgId: string) =>
+    settingsByOrg.get(orgId) ?? DEFAULT_TENANT_MESSAGING_SETTINGS;
 
   type RentScheduleRow = {
     id: string;
@@ -479,6 +627,14 @@ export async function runPaymentAndLeaseReminderJob(
 
   let rentRemindersSent = 0;
   for (const row of (dueSoonResult.data ?? []) as RentScheduleRow[]) {
+    const orgSettings = settingsFor(row.org_id);
+    if (
+      !orgSettings.rentDueRemindersEnabled ||
+      daysBetween(today, row.due_date) > orgSettings.rentDueDaysBefore
+    ) {
+      continue;
+    }
+    let outcome: DispatchWhatsAppResult | null = null;
     try {
       const tenant = await resolvePrimaryTenantContact(serviceClient, row.lease_id);
       const propertyLabel = await resolvePropertyLabelForLease(serviceClient, row.lease_id);
@@ -486,10 +642,11 @@ export async function runPaymentAndLeaseReminderJob(
       // "{{1}} is due for {{2}} on {{3}}" -- amount, THEN payment period (month), THEN the exact
       // due date -- followed by property and a link. Corrects the earlier unverified 3-var guess
       // (organizationName, amount, dueDate), which Mohammed confirmed was wrong.
-      await dispatchWhatsApp(serviceClient, {
+      outcome = await dispatchWhatsApp(serviceClient, {
         orgId: row.org_id,
         toPhone: tenant?.phone ?? null,
         toUserId: tenant?.userId ?? null,
+        tenantId: tenant?.tenantId ?? null,
         templateName: 'rent_payment_reminder',
         variables: buildRentPaymentReminderVariables({
           amount: String(row.amount),
@@ -505,24 +662,35 @@ export async function runPaymentAndLeaseReminderJob(
     } catch (err) {
       console.error('[whatsappDispatch] rent_payment_reminder dispatch failed', err);
     }
-    await serviceClient
-      .from('rent_schedules')
-      .update({ rent_reminder_sent_at: new Date().toISOString() })
-      .eq('id', row.id);
-    rentRemindersSent += 1;
+    if (reminderOutcomeIsFinal(outcome)) {
+      await serviceClient
+        .from('rent_schedules')
+        .update({ rent_reminder_sent_at: new Date().toISOString() })
+        .eq('id', row.id);
+    }
+    if (outcome?.sent) rentRemindersSent += 1;
   }
 
   let rentOverdueNoticesSent = 0;
   for (const row of (overdueResult.data ?? []) as RentScheduleRow[]) {
+    const orgSettings = settingsFor(row.org_id);
+    if (
+      !orgSettings.overdueNoticesEnabled ||
+      daysBetween(row.due_date, today) > orgSettings.overdueNoticeMaxDays
+    ) {
+      continue;
+    }
+    let outcome: DispatchWhatsAppResult | null = null;
     try {
       const tenant = await resolvePrimaryTenantContact(serviceClient, row.lease_id);
       const propertyLabel = await resolvePropertyLabelForLease(serviceClient, row.lease_id);
       // Final pre-production pass (WORKLOG.md 2026-08-17): real approved structure confirmed by
       // Mohammed -- outstandingAmount, tenantName, propertyLabel, paymentPeriod, accountLink.
-      await dispatchWhatsApp(serviceClient, {
+      outcome = await dispatchWhatsApp(serviceClient, {
         orgId: row.org_id,
         toPhone: tenant?.phone ?? null,
         toUserId: tenant?.userId ?? null,
+        tenantId: tenant?.tenantId ?? null,
         templateName: 'rent_overdue_notice',
         variables: buildRentOverdueNoticeVariables({
           outstandingAmount: String(row.amount),
@@ -548,28 +716,41 @@ export async function runPaymentAndLeaseReminderJob(
         body: `${tenant?.fullName ?? 'A tenant'} at ${propertyLabel} has overdue rent for ${formatPaymentPeriod(row.due_date)}.`,
         relatedEntityType: 'rent_schedule',
         relatedEntityId: row.id,
+        // The reminder may be retried on later runs (WA-07); staff are told once.
+        onceOnly: true,
       });
     } catch (err) {
       console.error('[whatsappDispatch] rent_overdue_notice dispatch failed', err);
     }
-    await serviceClient
-      .from('rent_schedules')
-      .update({ overdue_notice_sent_at: new Date().toISOString() })
-      .eq('id', row.id);
-    rentOverdueNoticesSent += 1;
+    if (reminderOutcomeIsFinal(outcome)) {
+      await serviceClient
+        .from('rent_schedules')
+        .update({ overdue_notice_sent_at: new Date().toISOString() })
+        .eq('id', row.id);
+    }
+    if (outcome?.sent) rentOverdueNoticesSent += 1;
   }
 
   let leaseExpiryRemindersSent = 0;
   for (const row of (expiringResult.data ?? []) as LeaseRow[]) {
+    const orgSettings = settingsFor(row.org_id);
+    if (
+      !orgSettings.leaseExpiryRemindersEnabled ||
+      daysBetween(today, row.end_date) > orgSettings.leaseExpiryDaysBefore
+    ) {
+      continue;
+    }
+    let outcome: DispatchWhatsAppResult | null = null;
     try {
       const tenant = await resolvePrimaryTenantContact(serviceClient, row.id);
       const propertyLabel = await resolvePropertyLabelForUnit(serviceClient, row.unit_id);
       // Final pre-production pass (WORKLOG.md 2026-08-17): real approved structure confirmed by
       // Mohammed -- tenantName, propertyLabel, expiryDate, leaseLink.
-      await dispatchWhatsApp(serviceClient, {
+      outcome = await dispatchWhatsApp(serviceClient, {
         orgId: row.org_id,
         toPhone: tenant?.phone ?? null,
         toUserId: tenant?.userId ?? null,
+        tenantId: tenant?.tenantId ?? null,
         templateName: 'lease_expiry_reminder',
         variables: buildLeaseExpiryReminderVariables({
           tenantName: tenant?.fullName ?? 'Tenant',
@@ -593,18 +774,27 @@ export async function runPaymentAndLeaseReminderJob(
         body: `${tenant?.fullName ?? 'A tenant'}'s lease at ${propertyLabel} expires on ${new Date(row.end_date).toLocaleDateString('en-ZA')}.`,
         relatedEntityType: 'lease',
         relatedEntityId: row.id,
+        // The reminder may be retried on later runs (WA-07); staff are told once.
+        onceOnly: true,
       });
     } catch (err) {
       console.error('[whatsappDispatch] lease_expiry_reminder dispatch failed', err);
     }
-    await serviceClient
-      .from('leases')
-      .update({ expiry_reminder_sent_at: new Date().toISOString() })
-      .eq('id', row.id);
-    leaseExpiryRemindersSent += 1;
+    if (reminderOutcomeIsFinal(outcome)) {
+      await serviceClient
+        .from('leases')
+        .update({ expiry_reminder_sent_at: new Date().toISOString() })
+        .eq('id', row.id);
+    }
+    if (outcome?.sent) leaseExpiryRemindersSent += 1;
   }
 
-  return { rentRemindersSent, rentOverdueNoticesSent, leaseExpiryRemindersSent };
+  return {
+    rentSchedulesMarkedOverdue,
+    rentRemindersSent,
+    rentOverdueNoticesSent,
+    leaseExpiryRemindersSent,
+  };
 }
 
 // ============================================================

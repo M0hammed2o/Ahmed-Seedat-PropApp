@@ -5,6 +5,9 @@ import { sendActivationLink } from '@/lib/staffProvisioning';
 
 type RouteParams = { params: Promise<{ orgId: string; id: string }> };
 
+/** Same window as organization_staff_provisions.expires_at's default (migration 124). */
+const ACTIVATION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
 /**
  * POST /api/v1/organizations/:orgId/staff-provisions/:id/resend -- re-issues the GoTrue invite
  * link and re-sends the activation email. Valid for a row still 'pending_send_failed' or
@@ -79,14 +82,35 @@ export async function POST(_request: NextRequest, { params }: RouteParams) {
 
   const serviceClient = getServiceRoleClient();
   const nextResendCount = provision.resend_count + 1;
-  const { error: countError } = await serviceClient
+  const { data: resent, error: countError } = await serviceClient
     .from('organization_staff_provisions')
-    .update({ resend_count: nextResendCount })
-    .eq('id', id);
+    // A resend restarts the activation window (7 days, as when the provision was created): the
+    // resent link is otherwise refused by activate_staff_provision() once the first window passed.
+    .update({
+      resend_count: nextResendCount,
+      expires_at: new Date(Date.now() + ACTIVATION_WINDOW_MS).toISOString(),
+    })
+    .eq('id', id)
+    // Only while still resendable (twelfth review): never touches a row revoked or activated since
+    // it was read above.
+    .in('status', ['pending_send_failed', 'awaiting_activation'])
+    .select('id')
+    .maybeSingle();
   if (countError) {
     return NextResponse.json(
       { error: { code: 'resend_count_update_failed', message: countError.message } },
       { status: 500 },
+    );
+  }
+  if (!resent) {
+    return NextResponse.json(
+      {
+        error: {
+          code: 'provision_not_resendable',
+          message: 'This provision is no longer active.',
+        },
+      },
+      { status: 400 },
     );
   }
 

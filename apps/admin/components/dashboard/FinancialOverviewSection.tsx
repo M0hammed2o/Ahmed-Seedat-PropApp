@@ -4,6 +4,7 @@ import { Meter } from '@/components/ui/Meter';
 import { Panel } from '@/components/ui/Panel';
 import { Pill, type PillTone } from '@/components/ui/Pill';
 import type { OwnerFinancialSummary } from '@propvault/types';
+import type { FinancialAttribution } from '@/lib/financialOverview';
 
 // Web owner financial dashboard pass (this date): owner_financial_summary()/
 // owner_portfolio_financial_summary() (migrations 166/167) were fully built and wired into API
@@ -24,7 +25,11 @@ function currency(amount: number): string {
   }).format(amount);
 }
 
-function budgetStatus(percentUsed: number | null): { label: string; tone: PillTone } {
+function budgetStatus(
+  percentUsed: number | null,
+  unavailable: boolean,
+): { label: string; tone: PillTone } {
+  if (unavailable) return { label: 'Not available', tone: 'neutral' };
   if (percentUsed === null) return { label: 'Not configured', tone: 'neutral' };
   if (percentUsed >= 100) return { label: 'Over budget', tone: 'destructive' };
   if (percentUsed >= 80) return { label: 'Approaching budget', tone: 'warning' };
@@ -37,6 +42,10 @@ export function FinancialOverviewSection({
   periodLabel,
   manageBudgetHref,
   manageUtilitiesHref,
+  unavailableReason,
+  scopeNote,
+  attribution,
+  budgetUnavailable = false,
 }: {
   summary: OwnerFinancialSummary | null;
   monthLabel: string;
@@ -47,31 +56,49 @@ export function FinancialOverviewSection({
   periodLabel: string;
   manageBudgetHref: string;
   manageUtilitiesHref: string;
+  /** Shown instead of the load-failure text when the overview is deliberately not computed (TD-101:
+   *  a selection containing no property the caller can access). */
+  unavailableReason?: string;
+  /** TD-101: what the full figures cover for an ownership selection (lib/financialOverview.ts). */
+  scopeNote?: string | null;
+  /** TD-101: ownership-attributed figures (each property x the selected owner's share), shown
+   *  beside the full figures; figures null = not available (never shown as R0). */
+  attribution?: FinancialAttribution | null;
+  /** A budget_vs_actual() call failed: say "not available", never "not configured". */
+  budgetUnavailable?: boolean;
 }) {
   if (!summary) {
     return (
       <Panel title="Financial overview" description={`For ${monthLabel} · not available right now`}>
         <p className="text-[13px] text-muted-foreground">
-          The financial overview could not be loaded. Rent, expenses, and budget figures elsewhere
-          on this page are unaffected.
+          {unavailableReason ??
+            'The financial overview could not be loaded. Rent, expenses, and budget figures elsewhere on this page are unaffected.'}
         </p>
       </Panel>
     );
   }
 
-  const status = budgetStatus(summary.budgetUsedPercent);
+  const status = budgetStatus(summary.budgetUsedPercent, budgetUnavailable);
   const positionPositive = summary.netOperatingPosition >= 0;
+  const monthDescription =
+    periodLabel === monthLabel
+      ? `For ${monthLabel}`
+      : `For ${monthLabel} · your selected period (${periodLabel}) spans a range, so this section always shows one month`;
 
   return (
     <Panel
       title="Financial overview"
-      description={
-        periodLabel === monthLabel
-          ? `For ${monthLabel}`
-          : `For ${monthLabel} · your selected period (${periodLabel}) spans a range, so this section always shows one month`
-      }
+      description={scopeNote ? `${monthDescription} · ${scopeNote}` : monthDescription}
       bodyClassName="p-5 space-y-5"
     >
+      {scopeNote || attribution ? (
+        <p
+          className="text-[11px] font-semibold tracking-[0.1em] text-muted-foreground uppercase"
+          data-testid="financial-overview-full-label"
+        >
+          Full property performance · 100% of each property in this selection
+        </p>
+      ) : null}
       {/* Operating position -- the headline figure this whole section builds up to. */}
       <div className="flex flex-col gap-4 rounded-2xl border border-border bg-surface/60 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
@@ -93,6 +120,8 @@ export function FinancialOverviewSection({
           management fees.
         </p>
       </div>
+
+      {attribution ? <AttributedBlock attribution={attribution} monthLabel={monthLabel} /> : null}
 
       <div className="grid gap-4 lg:grid-cols-2">
         {/* Operating costs breakdown -- web financials V1 pass, part 2 (this date): rates & taxes
@@ -160,7 +189,12 @@ export function FinancialOverviewSection({
             <Pill tone={status.tone}>{status.label}</Pill>
           </div>
 
-          {summary.budgetPlanned === null ? (
+          {budgetUnavailable ? (
+            <p className="text-[13px] text-muted-foreground" data-testid="budget-unavailable">
+              Budget figures for {monthLabel} could not be loaded for every property in this
+              selection, so they are not shown.
+            </p>
+          ) : summary.budgetPlanned === null ? (
             <div className="flex flex-col items-start gap-2">
               <p className="text-[13px] text-muted-foreground">
                 Budget not configured for {monthLabel}.
@@ -186,22 +220,24 @@ export function FinancialOverviewSection({
                 <div>
                   <p className="text-[11px] text-muted-foreground">% used</p>
                   <p className="tabular mt-0.5 text-[15px] font-semibold text-foreground">
-                    {summary.budgetUsedPercent ?? 0}%
+                    {summary.budgetUsedPercent === null ? '—' : `${summary.budgetUsedPercent}%`}
                   </p>
                 </div>
               </div>
-              <div className="mt-3">
-                <Meter
-                  value={summary.budgetUsedPercent ?? 0}
-                  tone={
-                    (summary.budgetUsedPercent ?? 0) >= 100
-                      ? 'destructive'
-                      : (summary.budgetUsedPercent ?? 0) >= 80
-                        ? 'warning'
-                        : 'success'
-                  }
-                />
-              </div>
+              {summary.budgetUsedPercent !== null ? (
+                <div className="mt-3">
+                  <Meter
+                    value={summary.budgetUsedPercent}
+                    tone={
+                      summary.budgetUsedPercent >= 100
+                        ? 'destructive'
+                        : summary.budgetUsedPercent >= 80
+                          ? 'warning'
+                          : 'success'
+                    }
+                  />
+                </div>
+              ) : null}
               <Link
                 href={manageBudgetHref}
                 className="mt-3 inline-block text-[11px] font-medium text-primary hover:underline"
@@ -213,6 +249,52 @@ export function FinancialOverviewSection({
         </div>
       </div>
     </Panel>
+  );
+}
+
+function AttributedBlock({
+  attribution,
+  monthLabel,
+}: {
+  attribution: FinancialAttribution;
+  monthLabel: string;
+}) {
+  const f = attribution.figures;
+  return (
+    <div
+      className="rounded-2xl border border-border p-4"
+      data-testid="financial-overview-attributed"
+    >
+      <p className="mb-3 text-[11px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">
+        Ownership-attributed · {attribution.label}
+      </p>
+      {f ? (
+        <>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <CostTile icon={Banknote} label="Rent collected" value={f.rentCollected} />
+            <CostTile icon={Receipt} label="Operating expenses" value={f.totalExpenses} />
+            <CostTile
+              icon={Scale}
+              label="Operating position"
+              value={f.netOperatingPosition}
+              emphasize
+              negativeIsBad
+            />
+            <CostTile icon={PiggyBank} label="Rent outstanding" value={f.rentOutstanding} />
+          </div>
+          <p className="mt-3 text-[11px] text-muted-foreground">
+            {monthLabel}: each of the {f.propertyCount}{' '}
+            {f.propertyCount === 1 ? 'property' : 'properties'} above multiplied by the recorded
+            ownership share, rounded per property to the cent. Budget is a property-level control
+            and is not attributed.
+          </p>
+        </>
+      ) : (
+        <p className="text-[13px] text-muted-foreground" data-testid="attributed-unavailable">
+          {attribution.unavailableReason}
+        </p>
+      )}
+    </div>
   );
 }
 

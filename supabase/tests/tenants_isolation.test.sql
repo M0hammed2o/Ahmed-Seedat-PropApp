@@ -85,21 +85,21 @@ select is(
   'the tenant themselves (user_id match, zero org memberships) can SELECT their own tenant record'
 );
 
--- tenants_update_self (migration 20260101000056, PWA_V1_COMPLETION_PLAN.md #11) closes the gap
--- the comment above used to describe: the tenant portal is now real, so a tenant CAN update their
--- own record via RLS. The API layer (PATCH /api/v1/tenant-portal/profile) further restricts which
--- columns actually move (email/phone only) -- RLS itself permits the whole row, matching this
--- table's existing "role/table checks are the enforcement, column scoping is layer 2" pattern.
+-- tenants_update_self (migration 20260101000056, PWA_V1_COMPLETION_PLAN.md #11): a tenant CAN
+-- update their own record via RLS. SEC-04 (migration 20260101000220) narrowed this to the columns
+-- the tenant-portal profile route writes (email, phone): before 220 this test edited full_name,
+-- which is exactly the hole SEC-04 closed (a tenant could also rewrite status, org_id, id number).
+-- The refusal of the other columns is asserted in security_hardening_220.test.sql.
 select lives_ok(
-  $$ update public.tenants set full_name = 'self-edit-attempt'
+  $$ update public.tenants set phone = '+27820005555'
      where id = '55550000-0000-0000-0000-000000000001' $$,
   'the tenant''s own UPDATE attempt against their own record runs without error'
 );
 
 select is(
-  (select full_name from public.tenants where id = '55550000-0000-0000-0000-000000000001'),
-  'self-edit-attempt',
-  'the tenant''s self-edit DID apply -- tenants_update_self grants self-write now that the tenant portal is real'
+  (select phone from public.tenants where id = '55550000-0000-0000-0000-000000000001'),
+  '+27820005555',
+  'the tenant''s self-edit DID apply -- tenants_update_self grants self-write of contact columns'
 );
 
 -- === encrypted_secrets: zero client policies means deny-by-default to every authenticated user,

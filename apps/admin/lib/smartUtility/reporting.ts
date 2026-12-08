@@ -101,15 +101,39 @@ export async function invalidateTemplateApproval(
   return false;
 }
 
-/** The date the next pack will be prepared/sent: `leadDays` before the next billing boundary. */
-export function nextSendDate(now: Date, billingDay: number, leadDays: number): Date {
+/**
+ * The submission the next pack covers, using the SAME rule as the daily job's `duePeriod()`
+ * (lib/smartUtility/submissions.ts): a pack for the period ending on a billing day is due from
+ * `leadDays` before that day until one day after it. So:
+ *
+ * - within one day after a billing boundary, the period that just ended is still the one due;
+ * - otherwise it is the period containing `now` (due from `leadDays` before its end).
+ *
+ * `scheduledFor` is never earlier than `now`: inside the window the pack is due immediately.
+ *
+ * Bug fixed 2026-11-23: the previous `nextSendDate()` rolled over to the FOLLOWING period once the
+ * send date was more than a day past, while `duePeriod()` keeps the current period until one day
+ * after the billing day. Between those two points (for billing day 25 with 5 lead days: the 21st
+ * to the 25th) the owner previewed and approved one period while the job prepared another, so the
+ * approval never matched and the preview showed the wrong readings.
+ */
+export function upcomingSubmission(
+  now: Date,
+  billingDay: number,
+  leadDays: number,
+): { period: { start: Date; end: Date }; scheduledFor: Date } {
   const current = billingPeriodContaining(now, billingDay);
-  let candidate = new Date(current.end.getTime() - leadDays * 86_400_000);
-  if (candidate.getTime() < now.getTime() - 86_400_000) {
-    const next = billingPeriodContaining(new Date(current.end.getTime() + 1), billingDay);
-    candidate = new Date(next.end.getTime() - leadDays * 86_400_000);
-  }
-  return candidate;
+  const period =
+    now.getTime() <= current.start.getTime() + 86_400_000
+      ? billingPeriodContaining(new Date(current.start.getTime() - 1), billingDay)
+      : current;
+  const sendAt = new Date(period.end.getTime() - leadDays * 86_400_000);
+  return { period, scheduledFor: sendAt.getTime() < now.getTime() ? now : sendAt };
+}
+
+/** The date the next pack will be prepared/sent (see `upcomingSubmission`). */
+export function nextSendDate(now: Date, billingDay: number, leadDays: number): Date {
+  return upcomingSubmission(now, billingDay, leadDays).scheduledFor;
 }
 
 export interface RenderedPack {

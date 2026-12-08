@@ -70,10 +70,13 @@ from public.leases l
 join public.organizations o on o.id = l.org_id and o.legal_name = 'Posting Ops Test Org'
 join public.tenants t on t.org_id = o.id and t.full_name = 'Posting Ops Tenant';
 
+reset role; -- fixture: since 241 rent schedules are written only by the database, not the table API
 insert into public.rent_schedules (org_id, lease_id, due_date, amount, status)
 select o.id, l.id, current_date, 8500, 'pending'
 from public.leases l
 join public.organizations o on o.id = l.org_id and o.legal_name = 'Posting Ops Test Org';
+set local role authenticated;
+set local "request.jwt.claim.sub" = 'af000000-0000-0000-0000-000000000001';
 
 -- === PERMISSIONS.md §2 role split, proven for real: an agent-only member cannot post ===
 set local "request.jwt.claim.sub" = 'af000000-0000-0000-0000-000000000002';

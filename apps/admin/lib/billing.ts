@@ -4,6 +4,8 @@ import type { BillingGatewayProvider, BillingWebhookEvent } from '@propvault/typ
 import { TRIAL_ACTIVATION_CARD_VERIFICATION_FEE_ZAR } from '@propvault/config';
 import { getBillingGatewayProvider } from './providers/billing';
 import { dispatchEmail, type EmailTemplateName } from './emailDispatch';
+import { assertCardCheckoutAllowed, getCurrentOfflineArrangement } from './commercialArrangements';
+import { writeAuditEvent } from './audit';
 
 /** V1 communications productionisation (WORKLOG.md this date): every billing lifecycle email
  * below is sent to the org's principal -- resolves the same way regardless of whether the caller
@@ -236,6 +238,8 @@ export async function startSubscriptionCheckout(
 ): Promise<StartCheckoutResult> {
   const provider = getBillingGatewayProvider();
   assertRealPaymentGatewayAvailable(provider);
+  // TD-112: never set up card billing behind an approved offline arrangement (the database refuses the same).
+  await assertCardCheckoutAllowed(serviceClient, input.orgId);
 
   const { data: org, error: orgError } = await serviceClient
     .from('organizations')
@@ -334,6 +338,8 @@ export async function startTrialActivationCheckout(
 ): Promise<StartTrialActivationCheckoutResult> {
   const provider = getBillingGatewayProvider();
   assertRealPaymentGatewayAvailable(provider);
+  // TD-112: never set up card billing behind an approved offline arrangement (the database refuses the same).
+  await assertCardCheckoutAllowed(serviceClient, input.orgId);
 
   const { data: org, error: orgError } = await serviceClient
     .from('organizations')
@@ -444,6 +450,8 @@ export async function startPaymentMethodUpdateCheckout(
 ): Promise<StartPaymentMethodUpdateCheckoutResult> {
   const provider = getBillingGatewayProvider();
   assertRealPaymentGatewayAvailable(provider);
+  // TD-112: never set up card billing behind an approved offline arrangement (the database refuses the same).
+  await assertCardCheckoutAllowed(serviceClient, input.orgId);
 
   const { data: org, error: orgError } = await serviceClient
     .from('organizations')
@@ -572,6 +580,8 @@ async function handleTrialActivationWebhookEvent(
     orgId: string;
     payment: { id: string; subscription_id: string };
     event: BillingWebhookEvent;
+    /** TD-80: this same event's earlier attempt already activated the trial before failing. */
+    resumingActivation?: boolean;
   },
 ): Promise<ProcessWebhookResult> {
   const { orgId, payment, event } = input;
@@ -605,7 +615,7 @@ async function handleTrialActivationWebhookEvent(
   // checkout-initiation check (startTrialActivationCheckout) already ran once with less
   // information; this is the actual, server-verified moment a trial is granted, now including
   // the real payment_provider_reference PayFast has confirmed.
-  if (principalUserId) {
+  if (principalUserId && !input.resumingActivation) {
     const { data: alreadyUsed } = await serviceClient.rpc('has_used_trial_before', {
       p_principal_user_id: principalUserId,
       p_payment_provider_reference: event.providerReference,
@@ -839,6 +849,8 @@ export async function startPlanChangeCheckout(
 ): Promise<StartPlanChangeCheckoutResult> {
   const provider = getBillingGatewayProvider();
   assertRealPaymentGatewayAvailable(provider);
+  // TD-112: never set up card billing behind an approved offline arrangement (the database refuses the same).
+  await assertCardCheckoutAllowed(serviceClient, input.orgId);
 
   const { data: org, error: orgError } = await serviceClient
     .from('organizations')
@@ -937,11 +949,92 @@ export interface ProcessWebhookResult {
 }
 
 /**
- * The idempotent webhook receiver: verifies the signature, parses the event, and inserts into
- * billing_events first -- if that insert hits the (provider_name, provider_event_id) unique
- * constraint, the event was already processed (a gateway retry) and this returns immediately
- * without touching subscription_payments/organization_subscriptions/organizations a second time.
+ * The delivery itself is unusable (bad signature, malformed payload, no matching organisation):
+ * reprocessing the same bytes cannot succeed. The webhook route answers 400.
  */
+export class BillingWebhookRejectedError extends Error {
+  override readonly name = 'BillingWebhookRejectedError';
+}
+
+/**
+ * Another request is processing this exact event right now (a concurrent duplicate delivery). The
+ * webhook route answers 503 so the gateway retries later; the event is never applied twice.
+ */
+export class BillingEventInProgressError extends Error {
+  override readonly name = 'BillingEventInProgressError';
+}
+
+const PAYMENT_COLUMNS =
+  'id, org_id, subscription_id, billing_plan_change_id, amount, purpose, status';
+
+/** A write that grants or removes entitlement must not fail silently (TD-80). */
+function must(error: { message: string } | null, step: string): void {
+  if (error) throw new Error(`billing_write_failed: ${step}: ${error.message}`);
+}
+
+/** Short, non-sensitive code for billing_events.last_error_code (readable by org members). */
+function billingErrorCode(err: unknown): string {
+  const message = err instanceof Error ? err.message : '';
+  const prefix = message.split(':')[0] ?? '';
+  return /^[a-z][a-z_]{2,60}$/.test(prefix) ? prefix : 'processing_error';
+}
+
+/**
+ * The idempotent webhook receiver (TD-80, migration 188): verifies the signature, parses the
+ * event, then CLAIMS it in billing_events before applying it, and marks it processed only once
+ * every step has succeeded.
+ *
+ * - First delivery: recorded and claimed, then applied.
+ * - Redelivery of an event that was applied: `alreadyProcessed`, nothing touched again.
+ * - Redelivery of an event whose earlier attempt FAILED (or was abandoned for 5 minutes): claimed
+ *   again and reprocessed. Before 188 the event row was inserted first and its unique key alone
+ *   meant "processed", so any failure after the insert turned the gateway's retry into "already
+ *   processed" and the payment was lost.
+ * - A concurrent duplicate while the first is still running: BillingEventInProgressError
+ *   (retryable), never a second application.
+ *
+ * Reprocessing is idempotent: payment rows are tied to the event that created or settled them
+ * (subscription_payments.provider_event_id), status writes are absolute, a plan change completes
+ * only from 'awaiting_payment', and subscription invoices are unique per payment.
+ */
+/**
+ * TD-112: a card payment the gateway reports for an organisation that has a current offline arrangement (for example
+ * a late notification for a checkout begun before the approval) is recorded as usual -- money that moved is never
+ * dropped -- and flagged for Proplyst to reconcile, so the customer is not billed both by card and offline. No
+ * customer message is sent. Best effort: a failure here never fails the webhook.
+ */
+async function flagCardPaymentDuringOfflineArrangement(
+  serviceClient: SupabaseClient,
+  orgId: string,
+  event: BillingWebhookEvent,
+): Promise<void> {
+  try {
+    const arrangement = await getCurrentOfflineArrangement(serviceClient, orgId);
+    if (!arrangement) return;
+    await writeAuditEvent(serviceClient, {
+      orgId,
+      actorUserId: null,
+      actorType: 'system',
+      action: 'billing.card_payment_during_offline_arrangement',
+      entityType: 'organizations',
+      entityId: orgId,
+      after: {
+        providerReference: event.providerReference,
+        amount: event.amount,
+        arrangementKind: arrangement.kind,
+        arrangementEndsOn: arrangement.endsOn,
+        nowCardBilled: arrangement.cardBilled,
+      },
+    });
+    console.error(
+      '[billing] card payment received for an organisation on an offline arrangement; reconcile (refund or end the arrangement)',
+      { orgId },
+    );
+  } catch (err) {
+    console.error('[billing] could not flag a card payment during an offline arrangement', err);
+  }
+}
+
 export async function processBillingWebhookEvent(
   serviceClient: SupabaseClient,
   input: { rawBody: string; signatureHeader: string | null },
@@ -949,45 +1042,104 @@ export async function processBillingWebhookEvent(
   const provider = getBillingGatewayProvider();
 
   if (!(await provider.verifyWebhookSignature(input.rawBody, input.signatureHeader))) {
-    throw new Error('Invalid webhook signature');
+    throw new BillingWebhookRejectedError('Invalid webhook signature');
   }
 
-  const event = provider.parseWebhookEvent(input.rawBody);
+  let event: BillingWebhookEvent;
+  try {
+    event = provider.parseWebhookEvent(input.rawBody);
+  } catch (err) {
+    throw new BillingWebhookRejectedError(
+      err instanceof Error ? err.message : 'Malformed webhook payload',
+    );
+  }
 
   // Payment amount semantics (V1 commercial onboarding pass): PayFast's m_payment_id/
   // provider_reference is stable for a subscription's ENTIRE lifetime, so more than one
   // subscription_payments row can now share it (one per actual financial event -- see below) --
   // this is no longer guaranteed to match at most one row, hence order+limit(1) instead of
   // maybeSingle() directly on an unfiltered query.
-  const { data: latestPayment } = await serviceClient
+  const { data: latestPayment, error: latestPaymentError } = await serviceClient
     .from('subscription_payments')
-    .select('id, org_id, subscription_id, billing_plan_change_id, amount, purpose, status')
+    .select(PAYMENT_COLUMNS)
     .eq('provider_reference', event.providerReference)
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
+  must(latestPaymentError, 'read latest payment');
 
   const orgId = event.orgId ?? latestPayment?.org_id;
-  if (!orgId) throw new Error(`Cannot resolve org_id for billing event ${event.providerEventId}`);
-
-  const { error: insertError } = await serviceClient.from('billing_events').insert({
-    org_id: orgId,
-    provider_name: provider.providerName,
-    provider_event_id: event.providerEventId,
-    event_type: event.type,
-    payload: event.raw,
-  });
-
-  if (insertError) {
-    // 23505 = unique_violation -- this exact event was already processed, a gateway retry.
-    // Anything else is a real error and must propagate.
-    if (insertError.code === '23505') {
-      return { alreadyProcessed: true };
-    }
-    throw new Error(insertError.message);
+  if (!orgId) {
+    throw new BillingWebhookRejectedError(
+      `Cannot resolve org_id for billing event ${event.providerEventId}`,
+    );
   }
 
-  let payment = latestPayment;
+  const eventKey = {
+    p_provider_name: provider.providerName,
+    p_provider_event_id: event.providerEventId,
+  };
+  const { data: claim, error: claimError } = await serviceClient.rpc('claim_billing_event', {
+    p_org_id: orgId,
+    ...eventKey,
+    p_event_type: event.type,
+    p_payload: event.raw,
+  });
+  must(claimError, 'claim billing event');
+  if (claim === 'already_processed') return { alreadyProcessed: true };
+  if (claim !== 'claimed') {
+    throw new BillingEventInProgressError(
+      `billing event ${event.providerEventId} is being processed by another request`,
+    );
+  }
+
+  try {
+    const result = await applyBillingWebhookEvent(serviceClient, { event, orgId, latestPayment });
+    const { error: completeError } = await serviceClient.rpc('complete_billing_event', eventKey);
+    must(completeError, 'mark billing event processed');
+    if (event.type === 'payment_succeeded')
+      await flagCardPaymentDuringOfflineArrangement(serviceClient, orgId, event);
+    return result;
+  } catch (err) {
+    // Release the claim so the gateway's retry reprocesses the event. Best effort: if even this
+    // fails, the claim expires after 5 minutes (claim_billing_event) and the retry still works.
+    await serviceClient.rpc('fail_billing_event', {
+      ...eventKey,
+      p_error_code: billingErrorCode(err),
+    });
+    throw err;
+  }
+}
+
+async function applyBillingWebhookEvent(
+  serviceClient: SupabaseClient,
+  input: {
+    event: BillingWebhookEvent;
+    orgId: string;
+    latestPayment: {
+      id: string;
+      org_id: string;
+      subscription_id: string;
+      billing_plan_change_id: string | null;
+      amount: number;
+      purpose: string;
+      status: string;
+    } | null;
+  },
+): Promise<ProcessWebhookResult> {
+  const { event, orgId, latestPayment } = input;
+
+  // A payment row already tied to THIS event means an earlier attempt got at least that far
+  // before failing: reuse it, never record the same charge twice.
+  const { data: eventPayment, error: eventPaymentError } = await serviceClient
+    .from('subscription_payments')
+    .select(PAYMENT_COLUMNS)
+    .eq('provider_event_id', event.providerEventId)
+    .maybeSingle();
+  must(eventPaymentError, 'read payment for this event');
+  const isRedelivery = eventPayment !== null;
+
+  let payment = eventPayment ?? latestPayment;
 
   // Payment amount semantics: the row found above is the MOST RECENT one for this
   // provider_reference. If its status is still 'pending', THIS event is confirming the specific
@@ -1002,12 +1154,14 @@ export async function processBillingWebhookEvent(
   // a second, separate row is created for the real R299 event.
   if (
     payment &&
+    !isRedelivery &&
     payment.status !== 'pending' &&
     (event.type === 'payment_succeeded' || event.type === 'payment_failed')
   ) {
     const expected = await serviceClient.rpc('org_subscription_expected_amount', {
       p_subscription_id: payment.subscription_id,
     });
+    must(expected.error, 'read expected subscription amount');
     const expectedAmount = expected.data !== null ? Number(expected.data) : null;
 
     if (event.type === 'payment_succeeded' && event.amount !== null && expectedAmount !== null) {
@@ -1039,14 +1193,26 @@ export async function processBillingWebhookEvent(
         currency: 'ZAR',
         status: event.type === 'payment_succeeded' ? 'paid' : 'failed',
         provider_reference: event.providerReference,
+        provider_event_id: event.providerEventId,
         purpose: 'subscription_charge',
         paid_at: event.type === 'payment_succeeded' ? new Date().toISOString() : null,
       })
-      .select('id, org_id, subscription_id, billing_plan_change_id, amount, purpose, status')
+      .select(PAYMENT_COLUMNS)
       .single();
     if (newRowError || !newRow)
-      throw new Error(newRowError?.message ?? 'Failed to record recurring charge event');
+      throw new Error(
+        `billing_write_failed: record recurring charge: ${newRowError?.message ?? 'no row returned'}`,
+      );
     payment = newRow;
+  } else if (payment && !isRedelivery && payment.status === 'pending') {
+    // This event settles the checkout Proplyst started: tie the row to it first, so a retry after
+    // a later failure finds this row again instead of mistaking it for a new recurring charge.
+    const { error: tagError } = await serviceClient
+      .from('subscription_payments')
+      .update({ provider_event_id: event.providerEventId })
+      .eq('id', payment.id)
+      .is('provider_event_id', null);
+    must(tagError, 'tie payment to event');
   }
 
   if (payment) {
@@ -1057,13 +1223,27 @@ export async function processBillingWebhookEvent(
     // arrives -- once setup has genuinely completed, that later event must fall through to the
     // unchanged logic below, never be treated as a second activation attempt.
     if (payment.purpose === 'trial_activation') {
-      const { data: orgSetupState } = await serviceClient
+      // TD-80: a redelivery of the activation event whose earlier attempt already settled the row
+      // (paid or failed) changes nothing -- re-running it would re-check trial eligibility against
+      // the usage that same attempt recorded, and refuse its own trial.
+      if (isRedelivery && payment.status !== 'pending') {
+        return { alreadyProcessed: false, eventType: event.type };
+      }
+      const { data: orgSetupState, error: setupStateError } = await serviceClient
         .from('organizations')
         .select('commercial_setup_completed_at')
         .eq('id', orgId)
         .single();
-      if (!orgSetupState?.commercial_setup_completed_at) {
-        return handleTrialActivationWebhookEvent(serviceClient, { orgId, payment, event });
+      must(setupStateError, 'read commercial setup state');
+      if (!orgSetupState?.commercial_setup_completed_at || isRedelivery) {
+        return handleTrialActivationWebhookEvent(serviceClient, {
+          orgId,
+          payment,
+          event,
+          // The earlier attempt of this same event already activated the trial (and recorded its
+          // usage) before failing: finish it without the eligibility re-check.
+          resumingActivation: isRedelivery && Boolean(orgSetupState?.commercial_setup_completed_at),
+        });
       }
     }
 
@@ -1074,6 +1254,11 @@ export async function processBillingWebhookEvent(
     // subscription already had), so there is no "later legitimate event on the same row" case to
     // preserve a fallthrough for.
     if (payment.purpose === 'payment_method_update') {
+      // TD-80: the earlier attempt of this same event already settled the row -- nothing to redo
+      // (re-running would try to cancel the superseded PayFast subscription a second time).
+      if (isRedelivery && payment.status !== 'pending') {
+        return { alreadyProcessed: false, eventType: event.type };
+      }
       return handlePaymentMethodUpdateWebhookEvent(serviceClient, { orgId, payment, event });
     }
 
@@ -1115,14 +1300,15 @@ export async function processBillingWebhookEvent(
           : event.type === 'payment_failed'
             ? 'failed'
             : null;
-    if (paymentStatus) {
-      await serviceClient
+    if (paymentStatus && payment.status !== paymentStatus) {
+      const { error: paymentStatusError } = await serviceClient
         .from('subscription_payments')
         .update({
           status: paymentStatus,
           paid_at: paymentStatus === 'paid' ? new Date().toISOString() : null,
         })
         .eq('id', payment.id);
+      must(paymentStatusError, 'update payment status');
     }
 
     if (event.type === 'payment_succeeded') {
@@ -1131,11 +1317,12 @@ export async function processBillingWebhookEvent(
       // suspended/cancelled org's reactivation apart from an uneventful recurring renewal charge
       // (which must NOT send an email every billing cycle) is what the org's status *was* the
       // instant before this payment landed.
-      const { data: orgBefore } = await serviceClient
+      const { data: orgBefore, error: orgBeforeError } = await serviceClient
         .from('organizations')
         .select('status, legal_name')
         .eq('id', orgId)
         .single();
+      must(orgBeforeError, 'read organisation status');
 
       const subscriptionUpdate: Record<string, unknown> = { status: 'active' };
       // Captured once, never overwritten with null by a later event that doesn't carry a token
@@ -1143,16 +1330,18 @@ export async function processBillingWebhookEvent(
       if (event.providerSubscriptionToken) {
         subscriptionUpdate.provider_subscription_token = event.providerSubscriptionToken;
       }
-      await serviceClient
+      const { error: subscriptionActiveError } = await serviceClient
         .from('organization_subscriptions')
         .update(subscriptionUpdate)
         .eq('id', payment.subscription_id);
+      must(subscriptionActiveError, 'activate subscription');
       // Clears overdue_since (not just status) -- a recovered org must re-enter the full 7-day
       // grace period if it goes overdue again later, not resume a clock left over from last time.
-      await serviceClient
+      const { error: orgActiveError } = await serviceClient
         .from('organizations')
         .update({ status: 'active', overdue_since: null })
         .eq('id', orgId);
+      must(orgActiveError, 'activate organisation');
 
       // RELEASE A: completes a deferred upgrade/reactivation -- this payment was collecting a
       // billing_plan_changes.status = 'awaiting_payment' amount (startPlanChangeCheckout), so the
@@ -1162,11 +1351,12 @@ export async function processBillingWebhookEvent(
       // real revenue-integrity gap, not a feature.
       let planChangeCompleted = false;
       if (payment.billing_plan_change_id) {
-        const { data: pendingChange } = await serviceClient
+        const { data: pendingChange, error: pendingChangeError } = await serviceClient
           .from('billing_plan_changes')
           .select('id, new_plan_id, status, change_type')
           .eq('id', payment.billing_plan_change_id)
           .maybeSingle();
+        must(pendingChangeError, 'read plan change');
         if (pendingChange && pendingChange.status === 'awaiting_payment') {
           const subscriptionUpdateForChange: Record<string, unknown> = {
             plan_id: pendingChange.new_plan_id,
@@ -1189,14 +1379,16 @@ export async function processBillingWebhookEvent(
             subscriptionUpdateForChange.current_period_end = periodEnd;
             subscriptionUpdateForChange.next_payment_date = periodEnd;
           }
-          await serviceClient
+          const { error: planFlipError } = await serviceClient
             .from('organization_subscriptions')
             .update(subscriptionUpdateForChange)
             .eq('id', payment.subscription_id);
-          await serviceClient
+          must(planFlipError, 'apply plan change to subscription');
+          const { error: planCompleteError } = await serviceClient
             .from('billing_plan_changes')
             .update({ status: 'completed', completed_at: new Date().toISOString() })
             .eq('id', pendingChange.id);
+          must(planCompleteError, 'complete plan change');
           planChangeCompleted = true;
 
           const toEmail = await resolveOrgPrincipalEmail(serviceClient, orgId);
@@ -1273,28 +1465,31 @@ export async function processBillingWebhookEvent(
       // failed. Marks the plan change failed and deliberately does NOT touch organizations.status
       // or the overdue grace period at all -- the customer simply keeps using what they already
       // have and can retry the upgrade.
-      await serviceClient
+      const { error: planFailError } = await serviceClient
         .from('billing_plan_changes')
         .update({ status: 'failed', failure_reason: 'Gateway payment failed' })
         .eq('id', payment.billing_plan_change_id)
         .eq('status', 'awaiting_payment');
+      must(planFailError, 'mark plan change failed');
     } else if (event.type === 'payment_failed') {
       // Anchors expire_trials_and_suspend_overdue()'s 7-day grace period (20260101000076). Only
       // set on the FIRST failure while already overdue -- a second failed retry before the org
       // recovers must not push the grace-period clock forward, or an org that keeps failing every
       // few days would never actually reach the suspend threshold.
-      const { data: currentOrg } = await serviceClient
+      const { data: currentOrg, error: currentOrgError } = await serviceClient
         .from('organizations')
         .select('status, overdue_since')
         .eq('id', orgId)
         .single();
-      await serviceClient
+      must(currentOrgError, 'read organisation overdue state');
+      const { error: overdueError } = await serviceClient
         .from('organizations')
         .update({
           status: 'overdue',
           overdue_since: currentOrg?.overdue_since ?? new Date().toISOString(),
         })
         .eq('id', orgId);
+      must(overdueError, 'mark organisation overdue');
 
       // Notify the org's principal -- a failed subscription charge is exactly the kind of event
       // EMAIL.md §1's "Billing (platform)" category names ("payment failed"). Never blocks/fails
@@ -1317,11 +1512,16 @@ export async function processBillingWebhookEvent(
         console.error('[emailDispatch] subscription_payment_issue dispatch failed', err);
       }
     } else if (event.type === 'subscription_cancelled') {
-      await serviceClient
+      const { error: subscriptionCancelError } = await serviceClient
         .from('organization_subscriptions')
         .update({ status: 'cancelled' })
         .eq('id', payment.subscription_id);
-      await serviceClient.from('organizations').update({ status: 'cancelled' }).eq('id', orgId);
+      must(subscriptionCancelError, 'cancel subscription');
+      const { error: orgCancelError } = await serviceClient
+        .from('organizations')
+        .update({ status: 'cancelled' })
+        .eq('id', orgId);
+      must(orgCancelError, 'cancel organisation');
 
       // V1 communications productionisation: a gateway-reported cancellation (e.g. the customer
       // cancelled directly through the PayFast customer portal, not through Proplyst) is just as

@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { PRIVACY_VERSION, TERMS_VERSION } from '@propvault/config';
+import { DEMO_ENTRANCE, DEMO_MAP_CENTER, DEMO_MAP_RADIUS_M, demoCoordinates } from './coordinates';
 import {
   HISTORY_START,
   PROPERTIES,
@@ -673,6 +674,23 @@ describe.skipIf(!CONFIGURED)(
           }),
         );
       }
+      // Fictional, schematic coordinates (scripts/cemetery-demo/coordinates.ts): source 'manual', so they can never be
+      // verified or shown to a customer (migration 215). Idempotent: the same values are written on every run.
+      await call(user, 'cemetery_set_map_settings', {
+        p_cemetery_id: cemeteryId,
+        p_center_lat: DEMO_MAP_CENTER.latitude,
+        p_center_lng: DEMO_MAP_CENTER.longitude,
+        p_radius_m: DEMO_MAP_RADIUS_M,
+        p_entrance_lat: DEMO_ENTRANCE.latitude,
+        p_entrance_lng: DEMO_ENTRANCE.longitude,
+      });
+      await call(user, 'cemetery_import_coordinates', {
+        p_cemetery_id: cemeteryId,
+        p_source: 'manual',
+        p_rows: demoCoordinates(
+          ['A', 'B', 'C'].map((code) => ({ code, sites: 40, sitesPerRow: 10 })),
+        ),
+      });
       const siteRows = (await must(
         'sites',
         db

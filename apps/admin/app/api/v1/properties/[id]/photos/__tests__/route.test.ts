@@ -112,8 +112,13 @@ function deleteRequest(propertyId: string, photoId: string): NextRequest {
   });
 }
 
+// Each upload renders hero and card derivatives with sharp, which on glibc Linux defaults to ONE libvips thread
+// (sharp.concurrency() === 1; measured 2026-11-18 in the Linux test runner: two derivatives of a 2400 px image take
+// about 1.3 s at concurrency 1 and 0.3 s at 4). Several tests upload two or three photos, so the default 5 s budget is
+// image-processing time, not a hang. A 20 s budget per test; every assertion is unchanged.
 describeIfSupabase(
   'property photos: cover resolution, derivatives, audit, security (real local Supabase integration)',
+  { timeout: 20_000 },
   () => {
     let principalId: string;
     let outsiderId: string;

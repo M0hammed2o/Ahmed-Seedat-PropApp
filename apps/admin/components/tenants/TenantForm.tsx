@@ -50,7 +50,7 @@ export interface UnitOption {
   id: string;
   propertyId: string;
   unitLabel: string;
-  status: 'vacant' | 'occupied' | 'maintenance';
+  status: 'vacant' | 'occupied' | 'maintenance' | 'archived';
 }
 
 interface TenantFormProps {
@@ -65,7 +65,21 @@ const UNIT_STATUS_HINT: Record<UnitOption['status'], string> = {
   vacant: 'vacant',
   occupied: 'occupied',
   maintenance: 'under maintenance',
+  archived: 'archived',
 };
+
+// Occupancy without a lease (migration 233): an existing tenant already in the unit can be recorded
+// as occupying it now, with the agreed rent, and the lease paperwork added later. Nothing is billed
+// or sent until a lease is recorded and activated.
+type TenancyMode = 'occupied_now' | 'lease_now';
+interface OccupancyFormState {
+  extraUnitIds: string[];
+  agreedRent: string;
+  vat: '' | '0' | '15';
+  occupiedSince: string;
+  depositHeld: string;
+  paperwork: 'pending' | 'not_applicable';
+}
 
 export function TenantForm({ mode, orgId, tenant, properties = [], units = [] }: TenantFormProps) {
   const router = useRouter();
@@ -73,6 +87,15 @@ export function TenantForm({ mode, orgId, tenant, properties = [], units = [] }:
   const [propertyId, setPropertyId] = useState('');
   const [unitId, setUnitId] = useState('');
   const [accessMode, setAccessMode] = useState<'internal' | 'invite'>('internal');
+  const [tenancyMode, setTenancyMode] = useState<TenancyMode>('lease_now');
+  const [occupancy, setOccupancy] = useState<OccupancyFormState>({
+    extraUnitIds: [],
+    agreedRent: '',
+    vat: '',
+    occupiedSince: '',
+    depositHeld: '',
+    paperwork: 'pending',
+  });
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,9 +103,11 @@ export function TenantForm({ mode, orgId, tenant, properties = [], units = [] }:
 
   const isCreate = mode === 'create';
   const unitsForProperty = useMemo(
-    () => units.filter((u) => u.propertyId === propertyId),
+    () => units.filter((u) => u.propertyId === propertyId && u.status !== 'archived'),
     [units, propertyId],
   );
+  const otherFreeUnits = unitsForProperty.filter((u) => u.id !== unitId && u.status !== 'occupied');
+  const recordOccupancy = isCreateMode(mode) && !!unitId && tenancyMode === 'occupied_now';
   const selectedUnit = unitsForProperty.find((u) => u.id === unitId);
 
   function set<K extends keyof FormState>(key: K, value: FormState[K]) {
@@ -95,6 +120,14 @@ export function TenantForm({ mode, orgId, tenant, properties = [], units = [] }:
     setError(null);
     setWarning(null);
     setFieldErrors({});
+
+    if (recordOccupancy && selectedUnit?.status === 'occupied') {
+      setError(
+        'This unit already shows as occupied. End the current lease or occupancy first, or choose another unit.',
+      );
+      setSubmitting(false);
+      return;
+    }
 
     if (isCreate && accessMode === 'invite' && !form.email && !form.phone) {
       setError('Add an email or phone number to invite this tenant to Proplyst.');
@@ -165,6 +198,35 @@ export function TenantForm({ mode, orgId, tenant, properties = [], units = [] }:
         }
       }
 
+      if (recordOccupancy) {
+        const occResponse = await fetch('/api/v1/occupancies', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            unitIds: [unitId, ...occupancy.extraUnitIds],
+            tenantId,
+            agreedRent: occupancy.agreedRent === '' ? null : Number(occupancy.agreedRent),
+            rentVatPercent: occupancy.vat === '' ? null : Number(occupancy.vat),
+            occupiedSince: occupancy.occupiedSince || null,
+            leasePaperwork: occupancy.paperwork,
+            declaredDepositHeld:
+              occupancy.depositHeld === '' ? null : Number(occupancy.depositHeld),
+          }),
+        });
+        if (!occResponse.ok) {
+          const occBody = await occResponse.json().catch(() => ({}));
+          setWarning(
+            `Tenant created, but the occupancy couldn't be recorded (${occBody.error?.message ?? 'unknown error'}). You can record it from the unit page.`,
+          );
+          router.push(`/tenants/${tenantId}`);
+          router.refresh();
+          return;
+        }
+        router.push(`/properties/${propertyId}/units/${unitId}`);
+        router.refresh();
+        return;
+      }
+
       if (isCreate && propertyId && unitId) {
         router.push(`/properties/${propertyId}/units/${unitId}/leases/new?tenantId=${tenantId}`);
         return;
@@ -198,9 +260,9 @@ export function TenantForm({ mode, orgId, tenant, properties = [], units = [] }:
           {isCreate ? (
             <FormSection
               title="Tenancy location"
-              description="Optional — pick where this tenant will live and we'll take you straight to creating or recording their lease afterward. You can also add a lease later from the property or unit page."
+              description="Optional — pick the unit this tenant occupies. If they are already in the unit, record that now and add the lease paperwork later; nothing is invoiced or sent until a lease is recorded."
             >
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <Field label="Property">
                   <select
                     value={propertyId}
@@ -238,9 +300,133 @@ export function TenantForm({ mode, orgId, tenant, properties = [], units = [] }:
               </div>
               {selectedUnit && selectedUnit.status === 'occupied' ? (
                 <p className="mt-2 text-[11px] text-light-statusNeedsReview dark:text-dark-statusNeedsReview">
-                  This unit already shows as occupied — recording a new active lease here will be
-                  blocked unless the existing tenancy is ended first.
+                  This unit already shows as occupied — recording a new tenancy here will be blocked
+                  unless the existing lease or occupancy is ended first.
                 </p>
+              ) : null}
+              {unitId ? (
+                <div className="mt-4 space-y-3">
+                  <ChoiceCard
+                    name="tenancyMode"
+                    checked={tenancyMode === 'lease_now'}
+                    onChange={() => setTenancyMode('lease_now')}
+                    title="Create or record the lease now"
+                    body="Continue to the lease step after saving the tenant."
+                  />
+                  <ChoiceCard
+                    name="tenancyMode"
+                    checked={tenancyMode === 'occupied_now'}
+                    onChange={() => setTenancyMode('occupied_now')}
+                    title="Already in occupation — record it now"
+                    body="Marks the unit occupied with the agreed rent. Add or upload the lease whenever it is ready. No invoice, reminder or message is created."
+                  />
+                </div>
+              ) : null}
+              {recordOccupancy ? (
+                <div className="mt-4 space-y-4">
+                  {otherFreeUnits.length > 0 ? (
+                    <fieldset className="text-xs">
+                      <legend className="text-light-textMuted dark:text-dark-textMuted">
+                        Also occupies (one rent for all selected units)
+                      </legend>
+                      <div className="mt-1 flex flex-wrap gap-2">
+                        {otherFreeUnits.map((u) => (
+                          <label
+                            key={u.id}
+                            className="flex items-center gap-1.5 rounded-md border border-light-border px-2 py-1 dark:border-dark-border"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={occupancy.extraUnitIds.includes(u.id)}
+                              onChange={(e) =>
+                                setOccupancy((o) => ({
+                                  ...o,
+                                  extraUnitIds: e.target.checked
+                                    ? [...o.extraUnitIds, u.id]
+                                    : o.extraUnitIds.filter((x) => x !== u.id),
+                                }))
+                              }
+                            />
+                            {u.unitLabel}
+                          </label>
+                        ))}
+                      </div>
+                    </fieldset>
+                  ) : null}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <Field label="Agreed monthly rent, excl. VAT (R)">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        inputMode="decimal"
+                        value={occupancy.agreedRent}
+                        onChange={(e) =>
+                          setOccupancy((o) => ({ ...o, agreedRent: e.target.value }))
+                        }
+                        className={inputClass}
+                      />
+                    </Field>
+                    <Field label="VAT on rent">
+                      <select
+                        value={occupancy.vat}
+                        onChange={(e) =>
+                          setOccupancy((o) => ({
+                            ...o,
+                            vat: e.target.value as OccupancyFormState['vat'],
+                          }))
+                        }
+                        className={inputClass}
+                      >
+                        <option value="">Not specified</option>
+                        <option value="15">15% VAT</option>
+                        <option value="0">No VAT (0%)</option>
+                      </select>
+                    </Field>
+                    <Field label="In occupation since (optional)">
+                      <input
+                        type="date"
+                        value={occupancy.occupiedSince}
+                        onChange={(e) =>
+                          setOccupancy((o) => ({ ...o, occupiedSince: e.target.value }))
+                        }
+                        className={inputClass}
+                      />
+                    </Field>
+                    <Field label="Deposit held (optional, R)">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        inputMode="decimal"
+                        value={occupancy.depositHeld}
+                        onChange={(e) =>
+                          setOccupancy((o) => ({ ...o, depositHeld: e.target.value }))
+                        }
+                        className={inputClass}
+                      />
+                    </Field>
+                  </div>
+                  <Field label="Lease paperwork">
+                    <select
+                      value={occupancy.paperwork}
+                      onChange={(e) =>
+                        setOccupancy((o) => ({
+                          ...o,
+                          paperwork: e.target.value as OccupancyFormState['paperwork'],
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      <option value="pending">Pending — to be added later</option>
+                      <option value="not_applicable">No written lease</option>
+                    </select>
+                  </Field>
+                  <p className="text-[11px] text-light-textMuted dark:text-dark-textMuted">
+                    Leave the date blank if you don&apos;t know it — Proplyst never fills one in for
+                    you. A recorded deposit is a note of what you hold, not a payment.
+                  </p>
+                </div>
               ) : null}
             </FormSection>
           ) : null}
@@ -380,6 +566,38 @@ export function TenantForm({ mode, orgId, tenant, properties = [], units = [] }:
         </form>
       </Panel>
     </div>
+  );
+}
+
+function isCreateMode(mode: 'create' | 'edit') {
+  return mode === 'create';
+}
+
+function ChoiceCard({
+  name,
+  checked,
+  onChange,
+  title,
+  body,
+}: {
+  name: string;
+  checked: boolean;
+  onChange: () => void;
+  title: string;
+  body: string;
+}) {
+  return (
+    <label className="flex items-start gap-2.5 rounded-lg border border-light-border p-3 text-sm dark:border-dark-border">
+      <input type="radio" name={name} className="mt-0.5" checked={checked} onChange={onChange} />
+      <span>
+        <span className="block font-medium text-light-textPrimary dark:text-dark-textPrimary">
+          {title}
+        </span>
+        <span className="block text-[13px] text-light-textMuted dark:text-dark-textMuted">
+          {body}
+        </span>
+      </span>
+    </label>
   );
 }
 

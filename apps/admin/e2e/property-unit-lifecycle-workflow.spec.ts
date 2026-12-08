@@ -223,20 +223,22 @@ test.describe('E. Property archive + restore', () => {
 
     // Archived filter shows it.
     await page.getByLabel('Status').selectOption('archived');
-    await page.waitForLoadState('networkidle');
-    await expect(page.getByText('Historical Property')).toBeVisible();
+    // The filter is a client-side navigation: networkidle does not wait for it, the URL does.
+    await page.waitForURL(/status=archived/, { timeout: 15_000 });
+    await expect(page.getByText('Historical Property')).toBeVisible({ timeout: 15_000 });
 
     // All filter shows it too.
     await page.getByLabel('Status').selectOption('all');
-    await page.waitForLoadState('networkidle');
-    await expect(page.getByText('Historical Property')).toBeVisible();
+    // The filter is a client-side navigation: networkidle does not wait for it, the URL does.
+    await page.waitForURL(/status=all/, { timeout: 15_000 });
+    await expect(page.getByText('Historical Property')).toBeVisible({ timeout: 15_000 });
 
     // Detail/history remains fully accessible while archived -- Units is a tab, not the default
     // Overview view, so it must be selected before its content (the "101" unit label) is checked.
     await page.goto(`/properties/${propertyId}`);
     await page.waitForLoadState('networkidle');
     await page.getByRole('button', { name: /^Units/ }).click();
-    await expect(page.getByText('101')).toBeVisible();
+    await expect(page.getByRole('link', { name: '101', exact: true })).toBeVisible(); // the org name's timestamp can contain 101
 
     // Restore -- also a window.confirm(), same as archive.
     page.once('dialog', (dialog) => dialog.accept());
@@ -299,7 +301,9 @@ test.describe('G. Unit with active lease', () => {
 
     page.once('dialog', (dialog) => dialog.accept());
     await page.getByRole('button', { name: 'Archive unit' }).click();
-    await expect(page.getByText(/active lease/i)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/cannot be archived while it has an active lease/i)).toBeVisible({
+      timeout: 30_000,
+    });
 
     expect(await getUnitStatus(page.request, unitId)).toBe('occupied');
     const leaseCheck = await page.request.get(`/api/v1/leases/${leaseId}`);

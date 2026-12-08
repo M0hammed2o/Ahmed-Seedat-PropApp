@@ -34,10 +34,13 @@ select l.id, t.id, true from public.leases l
 join public.units u on u.id = l.unit_id and u.unit_label = 'A5 Unit'
 join public.organizations o on o.id = l.org_id and o.legal_name = 'A5 Summary Test Org'
 join public.tenants t on t.org_id = o.id and t.full_name = 'A5 Tenant';
+reset role; -- fixture: since 241 rent schedules are written only by the database, not the table API
 insert into public.rent_schedules (org_id, lease_id, due_date, amount, status)
 select o.id, l.id, '2026-09-01', 10000, 'pending'
 from public.leases l join public.units u on u.id = l.unit_id and u.unit_label = 'A5 Unit'
 join public.organizations o on o.id = l.org_id and o.legal_name = 'A5 Summary Test Org';
+set local role authenticated;
+set local "request.jwt.claim.sub" = 'a5000000-0000-0000-0000-000000000001';
 select public.invoice_rent_schedule((select rs.id from public.rent_schedules rs join public.leases l on l.id = rs.lease_id join public.units u on u.id = l.unit_id where u.unit_label = 'A5 Unit'));
 select public.record_invoice_payment(
   (select i.id from public.invoices i join public.leases l on l.id = i.lease_id join public.units u on u.id = l.unit_id where u.unit_label = 'A5 Unit'),

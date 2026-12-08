@@ -2,7 +2,11 @@ import 'server-only';
 import crypto from 'crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { WhatsAppNotificationType, WhatsAppProvider } from '@propvault/types';
-import { getWhatsAppProvider, isWhatsAppProviderConfigured } from './providers/whatsapp';
+import {
+  getWhatsAppProvider,
+  isWhatsAppProviderConfigured,
+  WhatsAppSendError,
+} from './providers/whatsapp';
 import { writeAuditEvent } from './audit';
 import { isWhatsAppTemplateApproved } from './whatsappTemplates';
 
@@ -289,6 +293,9 @@ export interface DispatchWhatsAppInput {
   relatedEntityType: string;
   relatedEntityId: string;
   actorUserId: string | null;
+  /** The tenant this message is for, when there is one (2026-11-22): enables the consent and
+   * communication-preference checks (tenant_communication_preferences, migration 221). */
+  tenantId?: string | null;
 }
 
 export interface DispatchWhatsAppResult {
@@ -302,7 +309,15 @@ export interface DispatchWhatsAppResult {
     | 'send_failed'
     /** WHATSAPP_UAT_OVERRIDE_NUMBER is set but unusable -- the send is suppressed rather than
      * allowed to reach the real recipient. See resolveWhatsAppUatOverride(). */
-    | 'uat_override_invalid';
+    | 'uat_override_invalid'
+    /** The number sent STOP to the platform number (whatsapp_channel_blocks, migration 219). */
+    | 'opted_out'
+    /** The org requires recorded consent (tenant_messaging_settings.require_recorded_consent) and
+     * this tenant has none, or the tenant withdrew consent (migration 221). */
+    | 'consent_required'
+    /** Transient provider failure: the message stays queued and the outbox retries it with
+     * backoff (migration 221). Final from the caller's point of view. */
+    | 'queued_for_retry';
   whatsappMessageId?: string;
   /** False whenever this dispatch went through MockWhatsAppProvider (no WHATSAPP_ACCESS_TOKEN/
    * WHATSAPP_PHONE_NUMBER_ID/WHATSAPP_WEBHOOK_SECRET configured) -- mirrors
@@ -320,13 +335,37 @@ export async function dispatchWhatsApp(
   if (!input.toPhone) return { sent: false, reason: 'no_phone', deliveryConfigured };
   if (!toNumber) return { sent: false, reason: 'invalid_phone', deliveryConfigured };
 
-  const { data: existing } = await serviceClient
+  // STOP (WA-09, migration 219): a number that opted out of the shared platform number receives no
+  // template until it sends START. Checked before anything else is recorded. A failed lookup is
+  // treated as "blocked" for this attempt (fail closed), and the caller retries on its next run.
+  if (await isWhatsAppNumberBlocked(serviceClient, toNumber)) {
+    return { sent: false, reason: 'opted_out', deliveryConfigured };
+  }
+
+  if (input.tenantId) {
+    const gate = await tenantCommunicationGate(
+      serviceClient,
+      input.orgId,
+      input.tenantId,
+      input.templateName,
+    );
+    if (gate) return { sent: false, reason: gate, deliveryConfigured };
+  }
+
+  // Idempotency: one message per (entity, template). A row that FAILED to send does not count, so a
+  // retry after a provider outage can still deliver. `.limit(1)` rather than `.maybeSingle()`
+  // (audit 2026-11-21, docs/WHATSAPP_AI_AUDIT.md WA-04): maybeSingle() returns data=null with an
+  // error when TWO rows already exist, which this check used to read as "nothing sent yet" -- so
+  // once a duplicate existed, every later call sent the message yet again.
+  const { data: existingRows } = await serviceClient
     .from('whatsapp_messages')
     .select('id')
     .eq('related_entity_type', input.relatedEntityType)
     .eq('related_entity_id', input.relatedEntityId)
     .eq('template_name', input.templateName)
-    .maybeSingle();
+    .neq('status', 'failed')
+    .limit(1);
+  const existing = existingRows?.[0];
   if (existing) {
     return {
       sent: false,
@@ -398,16 +437,17 @@ export async function dispatchWhatsApp(
   }
   const deliveredTo = uatOverride.kind === 'redirect' ? uatOverride.to : toNumber;
 
+  // Record BEFORE send (audit 2026-11-21, docs/WHATSAPP_AI_AUDIT.md WA-03). The row used to be
+  // inserted only after Meta accepted the message, so (a) a DB failure after a successful send left
+  // a delivered message with no record, and the next trigger sent it again, and (b) the window for
+  // two concurrent triggers to both pass the idempotency check above spanned a whole network round
+  // trip. Now the 'queued' row exists first; the provider id is attached once Meta answers, and a
+  // provider failure marks the row 'failed' (visible for monitoring, and ignored by the idempotency
+  // check so a later retry can still deliver). The whatsapp_messages outbound unique index
+  // (migration 218) refuses a concurrent duplicate at this insert.
+  let reservedId: string | null = null;
   try {
-    const provider = getWhatsAppProvider();
-    const result = await provider.sendTemplateMessage({
-      to: deliveredTo,
-      templateName: input.templateName,
-      variables: input.variables,
-      orgId: input.orgId,
-    });
-
-    const { data: message, error: insertError } = await serviceClient
+    const { data: reserved, error: reserveError } = await serviceClient
       .from('whatsapp_messages')
       .insert({
         org_id: input.orgId,
@@ -420,11 +460,42 @@ export async function dispatchWhatsApp(
         related_entity_id: input.relatedEntityId,
         template_name: input.templateName,
         status: 'queued',
-        provider_message_id: result.providerMessageId,
+        // Outbox (migration 221): the payload lets the outbox retry a transient failure; the lease
+        // keeps the outbox from claiming this row while this inline attempt is in flight.
+        message_kind: 'template',
+        payload: { variables: input.variables },
+        attempt_count: 1,
+        lease_until: new Date(Date.now() + OUTBOX_INLINE_LEASE_MS).toISOString(),
+        next_attempt_at: new Date().toISOString(),
+        to_user_id: input.toUserId ?? null,
+        actor_user_id: input.actorUserId ?? null,
       })
       .select('id')
       .single();
-    if (insertError) throw new Error(insertError.message);
+    if (reserveError) {
+      if (reserveError.code === '23505') {
+        return { sent: false, reason: 'already_sent', deliveryConfigured };
+      }
+      throw new Error(reserveError.message);
+    }
+    reservedId = reserved.id as string;
+
+    const provider = getWhatsAppProvider();
+    const result = await provider.sendTemplateMessage({
+      to: deliveredTo,
+      templateName: input.templateName,
+      variables: input.variables,
+      orgId: input.orgId,
+    });
+
+    // The message HAS gone out. If recording that fails it is logged and still reported as sent --
+    // never retried, which would deliver a duplicate (settleOutboundSend then attaches the
+    // provider id directly so status callbacks still match).
+    await settleOutboundSend(serviceClient, reservedId, {
+      ok: true,
+      providerMessageId: result.providerMessageId,
+    });
+    const message = { id: reservedId };
 
     await writeAuditEvent(serviceClient, {
       orgId: input.orgId,
@@ -436,7 +507,7 @@ export async function dispatchWhatsApp(
       after: {
         templateName: input.templateName,
         toNumber: deliveredTo,
-        status: 'queued',
+        status: 'sent',
         // Present only during UAT, so the redirection is reconstructable from the audit trail
         // rather than erased by it.
         ...(uatOverride.kind === 'redirect'
@@ -456,11 +527,280 @@ export async function dispatchWhatsApp(
       relatedEntityId: input.relatedEntityId,
       message: err instanceof Error ? err.message : String(err),
     });
+    if (reservedId) {
+      // Transient failures stay queued for the outbox (backoff, then dead letter); permanent ones
+      // are dead-lettered now. Only a generic, redacted reason is stored.
+      const settled = await settleOutboundSend(serviceClient, reservedId, {
+        ok: false,
+        error: err,
+      });
+      if (settled === 'retrying') {
+        return {
+          sent: false,
+          reason: 'queued_for_retry',
+          whatsappMessageId: reservedId,
+          deliveryConfigured,
+        };
+      }
+    }
     return { sent: false, reason: 'send_failed', deliveryConfigured };
   }
 }
 
 // V1 communications productionisation (WORKLOG.md this date): closes TECHNICAL_DEBT_REGISTER.md
+/** How long an inline send attempt holds its outbox lease (the outbox skips the row meanwhile). */
+export const OUTBOX_INLINE_LEASE_MS = 2 * 60 * 1000;
+
+/** Templates that are reminders (a tenant can switch these off in their preferences). */
+const REMINDER_TEMPLATES = new Set<string>([
+  'rent_payment_reminder',
+  'rent_overdue_notice',
+  'lease_expiry_reminder',
+]);
+
+/**
+ * Consent and preference gate for a message to a tenant (migration 221). Returns the refusal
+ * reason, or null to proceed. A failed lookup refuses (fail closed), like the STOP check.
+ * - consent withdrawn: nothing is sent;
+ * - org requires recorded consent: only tenants with consent 'granted';
+ * - tenant switched reminders off: reminder templates are not sent.
+ */
+export async function tenantCommunicationGate(
+  serviceClient: SupabaseClient,
+  orgId: string,
+  tenantId: string,
+  templateName: string,
+): Promise<'consent_required' | 'preference_disabled' | null> {
+  const [prefsRes, settingsRes] = await Promise.all([
+    serviceClient
+      .from('tenant_communication_preferences')
+      .select('whatsapp_consent, reminders_enabled')
+      .eq('tenant_id', tenantId)
+      .maybeSingle(),
+    serviceClient
+      .from('tenant_messaging_settings')
+      .select('require_recorded_consent')
+      .eq('org_id', orgId)
+      .maybeSingle(),
+  ]);
+  if (prefsRes.error || settingsRes.error) return 'consent_required';
+  const prefs = prefsRes.data as { whatsapp_consent: string; reminders_enabled: boolean } | null;
+  const requireConsent = Boolean(
+    (settingsRes.data as { require_recorded_consent?: boolean } | null)?.require_recorded_consent,
+  );
+  if (prefs?.whatsapp_consent === 'withdrawn') return 'consent_required';
+  if (requireConsent && prefs?.whatsapp_consent !== 'granted') return 'consent_required';
+  if (prefs && prefs.reminders_enabled === false && REMINDER_TEMPLATES.has(templateName)) {
+    return 'preference_disabled';
+  }
+  return null;
+}
+
+/** Whether a provider error is worth retrying. Unknown errors (network, timeouts) are transient. */
+export function isPermanentSendError(err: unknown): boolean {
+  return err instanceof WhatsAppSendError && err.permanent;
+}
+
+/** A short, non-sensitive description of a send failure for the database. */
+export function redactedSendError(err: unknown): string {
+  if (err instanceof WhatsAppSendError) {
+    return [
+      err.permanent ? 'permanent' : 'transient',
+      err.httpStatus ? `http_${err.httpStatus}` : null,
+      err.providerCode ? `code_${err.providerCode}` : null,
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
+  return 'transient network_or_unknown';
+}
+
+/**
+ * Record the outcome of one send attempt through whatsapp_record_send_result (migration 221).
+ * Returns 'sent', 'retrying' (still queued, backoff scheduled) or 'dead' (dead-lettered).
+ * If the RPC itself fails after a SUCCESSFUL send, the provider id is attached directly so status
+ * callbacks still match; after a failed send the row is marked failed (the pre-221 behaviour).
+ */
+export async function settleOutboundSend(
+  serviceClient: SupabaseClient,
+  messageId: string,
+  outcome: { ok: true; providerMessageId: string } | { ok: false; error: unknown },
+): Promise<'sent' | 'retrying' | 'dead'> {
+  const permanent = !outcome.ok && isPermanentSendError(outcome.error);
+  const { data, error } = await serviceClient.rpc('whatsapp_record_send_result', {
+    p_message_id: messageId,
+    p_ok: outcome.ok,
+    p_provider_message_id: outcome.ok ? outcome.providerMessageId : null,
+    // Only a generic class of error is stored; the raw provider text stays in the server log.
+    p_error: outcome.ok ? null : redactedSendError(outcome.error),
+    p_permanent: permanent,
+  });
+  if (!error && data) {
+    const row = data as { status: string };
+    if (row.status === 'sent') return 'sent';
+    if (row.status === 'queued') return 'retrying';
+    return 'dead';
+  }
+  console.error('[whatsapp] recording the send result failed', {
+    whatsappMessageId: messageId,
+    message: error?.message ?? 'no row returned',
+  });
+  await Promise.resolve(
+    serviceClient
+      .from('whatsapp_messages')
+      .update(
+        outcome.ok
+          ? { provider_message_id: outcome.providerMessageId }
+          : {
+              status: 'failed',
+              failed_at: new Date().toISOString(),
+              failure_reason: 'send_failed',
+            },
+      )
+      .eq('id', messageId),
+  ).catch(() => undefined);
+  return outcome.ok ? 'sent' : 'dead';
+}
+
+/** True when the number sent STOP (migration 219). Errors count as blocked: never risk messaging
+ * someone who opted out because a lookup failed. */
+export async function isWhatsAppNumberBlocked(
+  serviceClient: SupabaseClient,
+  phoneE164: string,
+): Promise<boolean> {
+  const { data, error } = await serviceClient
+    .from('whatsapp_channel_blocks')
+    .select('phone_e164')
+    .eq('phone_e164', phoneE164)
+    .limit(1);
+  if (error) {
+    console.error('[whatsapp] STOP list lookup failed; treating the number as blocked', {
+      message: error.message,
+    });
+    return true;
+  }
+  return (data ?? []).length > 0;
+}
+
+export interface SendWhatsAppReplyInput {
+  orgId: string;
+  toPhone: string;
+  body: string;
+  /** What the reply belongs to, e.g. 'tenant_conversation' + the conversation id. */
+  relatedEntityType: string;
+  relatedEntityId: string;
+  actorUserId: string | null;
+  /** Store this instead of the real text (the real text is still sent). For a message whose
+   * content must not be readable by the organisation it is filed under (senderContext.ts). Such a
+   * message is not retried by the outbox (no payload is kept). */
+  redactBody?: string;
+}
+
+export interface SendWhatsAppReplyResult {
+  sent: boolean;
+  reason?: 'invalid_phone' | 'uat_override_invalid' | 'send_failed' | 'queued_for_retry';
+  whatsappMessageId?: string;
+  deliveryConfigured: boolean;
+}
+
+/**
+ * Free-text reply to someone who messaged the platform number. Meta allows free text only inside
+ * the 24-hour customer-service window the person opened; the CALLER checks that window (the
+ * conversation's last_inbound_at) before calling this. Replies are not subject to the STOP list:
+ * they answer a message the person has just sent (a STOP confirmation included). The same UAT
+ * redirect as dispatchWhatsApp() applies, and the row is recorded before the send (WA-03).
+ */
+export async function sendWhatsAppReply(
+  serviceClient: SupabaseClient,
+  input: SendWhatsAppReplyInput,
+): Promise<SendWhatsAppReplyResult> {
+  const deliveryConfigured = isWhatsAppProviderConfigured();
+  const toNumber = toE164(input.toPhone);
+  if (!toNumber) return { sent: false, reason: 'invalid_phone', deliveryConfigured };
+  const uatOverride = resolveWhatsAppUatOverride(toNumber);
+  if (uatOverride.kind === 'blocked') {
+    return { sent: false, reason: 'uat_override_invalid', deliveryConfigured };
+  }
+  const deliveredTo = uatOverride.kind === 'redirect' ? uatOverride.to : toNumber;
+
+  let reservedId: string | null = null;
+  try {
+    const { data: reserved, error: reserveError } = await serviceClient
+      .from('whatsapp_messages')
+      .insert({
+        org_id: input.orgId,
+        direction: 'outbound',
+        to_number: deliveredTo,
+        from_number: PLATFORM_WHATSAPP_NUMBER,
+        related_entity_type: input.relatedEntityType,
+        related_entity_id: input.relatedEntityId,
+        template_name: null,
+        body: input.redactBody ?? input.body,
+        status: 'queued',
+        message_kind: 'text',
+        payload: input.redactBody ? null : { body: input.body },
+        attempt_count: 1,
+        lease_until: new Date(Date.now() + OUTBOX_INLINE_LEASE_MS).toISOString(),
+        next_attempt_at: new Date().toISOString(),
+        actor_user_id: input.actorUserId ?? null,
+      })
+      .select('id')
+      .single();
+    if (reserveError) throw new Error(reserveError.message);
+    reservedId = reserved.id as string;
+
+    const result = await getWhatsAppProvider().sendFreeformMessage({
+      to: deliveredTo,
+      body: input.body,
+      orgId: input.orgId,
+    });
+    await settleOutboundSend(serviceClient, reservedId, {
+      ok: true,
+      providerMessageId: result.providerMessageId,
+    });
+    await writeAuditEvent(serviceClient, {
+      orgId: input.orgId,
+      actorUserId: input.actorUserId,
+      actorType: input.actorUserId ? 'user' : 'system',
+      action: 'whatsapp_reply_sent',
+      entityType: input.relatedEntityType,
+      entityId: input.relatedEntityId,
+      after: {
+        whatsappMessageId: reservedId,
+        ...(uatOverride.kind === 'redirect' ? { uatOverride: true } : {}),
+      },
+    });
+    return { sent: true, whatsappMessageId: reservedId, deliveryConfigured };
+  } catch (err) {
+    console.error('[sendWhatsAppReply] send failed', {
+      relatedEntityType: input.relatedEntityType,
+      relatedEntityId: input.relatedEntityId,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    if (reservedId) {
+      // A reply retried by the outbox is re-checked against the 24-hour window before each attempt.
+      const settled = await settleOutboundSend(serviceClient, reservedId, {
+        ok: false,
+        error: err,
+      });
+      if (settled === 'retrying') {
+        return {
+          sent: false,
+          reason: 'queued_for_retry',
+          whatsappMessageId: reservedId,
+          deliveryConfigured,
+        };
+      }
+    }
+    return {
+      sent: false,
+      reason: 'send_failed',
+      ...(reservedId ? { whatsappMessageId: reservedId } : {}),
+      deliveryConfigured,
+    };
+  }
+}
+
 // TD-38's inbound half -- POST /api/v1/webhooks/whatsapp calls this, mirroring
 // processResendWebhookEvent's (emailDispatch.ts) exact structure: verify signature first, classify
 // the event, insert into a webhook_events idempotency ledger before touching anything else, treat
@@ -468,12 +808,20 @@ export async function dispatchWhatsApp(
 
 /** Thrown only for a signature-verification failure -- the one case the caller (the route) must
  * distinguish for WHATSAPP.md §4 point 2's specific handling (401 + a security audit_events row),
- * as opposed to every other failure here, which is an ordinary 400. */
+ * as opposed to every other failure here. */
 export class WhatsAppWebhookSignatureError extends Error {}
 
+/** The body is authentic (signature verified) but not JSON -- a permanent fault the route answers
+ * with 400. Every other processing failure (a database error, an RPC failure) is transient and is
+ * answered with 500 so Meta redelivers; the idempotency ledger makes redelivery safe. */
+export class WhatsAppWebhookPayloadError extends Error {}
+
 export interface ProcessWhatsAppWebhookResult {
+  /** True only when EVERY event in the delivery had already been processed. */
   alreadyProcessed: boolean;
+  /** The first event's type (kept for existing callers); `events` has the per-event detail. */
   eventType: 'message' | 'status_callback' | 'unknown';
+  events?: { eventType: 'message' | 'status_callback' | 'unknown'; alreadyProcessed: boolean }[];
 }
 
 // Forward-only status ranking (WHATSAPP.md §6: "an out-of-order or redelivered callback can only
@@ -545,7 +893,9 @@ async function processStatusCallback(
   const currentRank = WHATSAPP_STATUS_RANK[message.status] ?? 0;
   const newRank = WHATSAPP_STATUS_RANK[callback.status] ?? 0;
   if (newRank >= currentRank && currentRank < 3) {
-    const now = new Date().toISOString();
+    // When the PROVIDER says it happened (Meta's statuses[].timestamp), falling back to now --
+    // provider_event_at is documented as the provider's time, not ours (audit 2026-11-21, WA-06).
+    const at = callback.providerTimestamp ?? new Date().toISOString();
     const timestampColumn =
       callback.status === 'delivered'
         ? 'delivered_at'
@@ -554,18 +904,33 @@ async function processStatusCallback(
           : callback.status === 'failed'
             ? 'failed_at'
             : null;
-    await serviceClient
+    const { error: updateError } = await serviceClient
       .from('whatsapp_messages')
       .update({
         status: callback.status,
-        provider_event_at: now,
+        provider_event_at: at,
         last_provider_event: callback.status,
-        ...(timestampColumn ? { [timestampColumn]: now } : {}),
+        ...(timestampColumn ? { [timestampColumn]: at } : {}),
         ...(callback.status === 'failed'
-          ? { failure_reason: callback.failureReason ?? 'unknown' }
+          ? {
+              failure_reason: callback.failureCode
+                ? `${callback.failureCode}: ${callback.failureReason ?? 'unknown'}`
+                : (callback.failureReason ?? 'unknown'),
+            }
           : {}),
       })
       .eq('id', message.id);
+    if (updateError) {
+      // Undo the ledger row so Meta's redelivery is processed instead of being skipped as
+      // "already processed" -- otherwise one transient DB error loses this status permanently
+      // (audit 2026-11-21, WA-05). The route answers 500, which makes Meta redeliver.
+      await serviceClient
+        .from('whatsapp_webhook_events')
+        .delete()
+        .eq('provider_name', 'meta')
+        .eq('provider_event_id', providerEventId);
+      throw new Error(updateError.message);
+    }
 
     await writeAuditEvent(serviceClient, {
       orgId: message.org_id,
@@ -621,31 +986,156 @@ async function processInboundMessage(
   // still durably recorded above via whatsapp_webhook_events for audit purposes -- nothing is
   // silently dropped, it's just not promoted into org-scoped business data without a resolved org.
   //
-  // Full conversational disambiguation/auto-reply (WHATSAPP.md §1.2-1.3: replying with role
-  // labels for the AMBIGUOUS case, tracking whatsapp_conversation_state across a multi-message
-  // exchange) is deliberately NOT built here -- see providers/whatsapp.ts's header comment: the
-  // OTP-verification flow that would ever populate verified_phone_numbers doesn't exist yet, so
-  // every real inbound message resolves to 0 matches today regardless. The correct branching
-  // (resolve once, record, never guess among 2+ matches) is real and in place; sending an actual
-  // reply back to the sender needs a freeform (non-template) send capability WhatsAppProvider
-  // doesn't have yet -- a genuinely separate, larger piece of work, not a scoped-down version of
-  // this one.
+  // Conversational disambiguation/auto-reply (WHATSAPP.md §1.2-1.3) is not built here. Correction
+  // (audit 2026-11-21): verified_phone_numbers IS populated by migration 106's OTP flow, so a
+  // verified tenant's message resolves today; the two-way assistant is planned in
+  // docs/WHATSAPP_AI_AUDIT.md. Media messages arrive with a readable body ("[image] caption") and
+  // their media handle stays in the ledger payload; nothing is downloaded here.
+  let inboundMessageId: string | null = null;
   if (matches.length === 1) {
     const match = matches[0]!;
-    await serviceClient.from('whatsapp_messages').insert({
-      org_id: match.orgId,
-      direction: 'inbound',
-      to_number: PLATFORM_WHATSAPP_NUMBER,
-      from_number: fromNumber,
-      related_entity_type: match.entityType,
-      related_entity_id: match.entityId,
-      body: event.body ?? null,
-      status: 'delivered',
-      provider_message_id: providerEventId,
+    const { data: inboundRow, error: messageError } = await serviceClient
+      .from('whatsapp_messages')
+      .insert({
+        org_id: match.orgId,
+        direction: 'inbound',
+        to_number: PLATFORM_WHATSAPP_NUMBER,
+        from_number: fromNumber,
+        related_entity_type: match.entityType,
+        related_entity_id: match.entityId,
+        body: event.body ?? null,
+        status: 'delivered',
+        provider_message_id: providerEventId,
+        provider_event_at: event.providerTimestamp ?? null,
+      })
+      .select('id')
+      .maybeSingle();
+    inboundMessageId = (inboundRow?.id as string | undefined) ?? null;
+    if (messageError && messageError.code !== '23505') {
+      // Same reasoning as processStatusCallback (WA-05): undo the ledger row so the redelivery
+      // Meta makes after our 500 actually records the tenant's message instead of skipping it.
+      await serviceClient
+        .from('whatsapp_webhook_events')
+        .delete()
+        .eq('provider_name', 'meta')
+        .eq('provider_event_id', providerEventId);
+      throw new Error(messageError.message);
+    }
+  }
+
+  // After the message is durably recorded: STOP / START, then the tenant assistant (migration 219).
+  // Neither may fail the webhook -- the event is already recorded, and a 500 would only make Meta
+  // redeliver an event the ledger now skips.
+  try {
+    await afterInboundRecorded(serviceClient, {
+      fromNumber,
+      matches,
+      event,
+      providerEventId,
+      inboundMessageId,
+    });
+  } catch (err) {
+    console.error('[whatsapp] post-processing of an inbound message failed', {
+      message: err instanceof Error ? err.message : String(err),
     });
   }
 
   return { alreadyProcessed: false, eventType: 'message' };
+}
+
+async function afterInboundRecorded(
+  serviceClient: SupabaseClient,
+  input: {
+    fromNumber: string | null;
+    matches: { orgId: string; entityType: string; entityId: string }[];
+    event: ReturnType<WhatsAppProvider['parseInboundEvent']>;
+    providerEventId: string;
+    inboundMessageId: string | null;
+  },
+): Promise<void> {
+  const { fromNumber, matches, event } = input;
+  if (!fromNumber) return;
+  const { optOutKeyword } = await import('./tenantAssistant/intents');
+  const keyword = event.body ? optOutKeyword(event.body) : null;
+  const single = matches.length === 1 ? matches[0]! : null;
+
+  if (keyword) {
+    // The number is shared by every organisation, so STOP is platform-wide and works for any sender,
+    // verified or not. A confirmation is sent only when the sender resolves to one organisation
+    // (whatsapp_messages rows are org-scoped).
+    if (keyword === 'stop') {
+      const { error } = await serviceClient
+        .from('whatsapp_channel_blocks')
+        .upsert({ phone_e164: fromNumber, keyword: 'stop' }, { onConflict: 'phone_e164' });
+      if (error) throw new Error(`STOP could not be recorded: ${error.message}`);
+    } else {
+      const { error } = await serviceClient
+        .from('whatsapp_channel_blocks')
+        .delete()
+        .eq('phone_e164', fromNumber);
+      if (error) throw new Error(`START could not be recorded: ${error.message}`);
+    }
+    // Consent record (migration 221): every tenancy verified for this number gets the event, so
+    // each organisation's consent log shows the withdrawal/grant. Best effort: the block above is
+    // what stops messages.
+    for (const m of matches.filter((x) => x.entityType === 'tenant')) {
+      const { error: consentError } = await serviceClient.rpc('record_tenant_consent', {
+        p_tenant_id: m.entityId,
+        p_event: keyword === 'stop' ? 'withdrawn' : 'granted',
+        p_source: keyword === 'stop' ? 'stop_keyword' : 'start_keyword',
+        p_consent_text_version: null,
+        p_evidence: `WhatsApp keyword from the verified number (message ${input.providerEventId})`,
+      });
+      if (consentError) {
+        console.error('[whatsapp] consent event not recorded', { message: consentError.message });
+      }
+    }
+    if (single) {
+      const { replies } = await import('./tenantAssistant/replies');
+      await sendWhatsAppReply(serviceClient, {
+        orgId: single.orgId,
+        toPhone: fromNumber,
+        body: keyword === 'stop' ? replies.stopped() : replies.started(),
+        relatedEntityType: 'whatsapp_opt_out',
+        relatedEntityId: single.entityId,
+        actorUserId: null,
+      });
+    }
+    return;
+  }
+
+  // Only senders matched to tenants through an OTP-verified number get the assistant. Unverified
+  // senders (no match) get no automatic reply: nothing about anyone may be disclosed. A number
+  // verified for SEVERAL tenancies chooses one explicitly (senderContext.ts) -- never a guess.
+  const tenantMatches = matches.filter((m) => m.entityType === 'tenant');
+  if (tenantMatches.length === 0) return;
+  let target: { orgId: string; tenantId: string };
+  if (tenantMatches.length === 1) {
+    target = { orgId: tenantMatches[0]!.orgId, tenantId: tenantMatches[0]!.entityId };
+  } else {
+    const { resolveTenancy } = await import('./tenantAssistant/senderContext');
+    const resolution = await resolveTenancy(
+      serviceClient,
+      fromNumber,
+      tenantMatches,
+      event.body ?? null,
+    );
+    if (resolution.kind === 'handled') return;
+    target = { orgId: resolution.orgId, tenantId: resolution.tenantId };
+  }
+  const { handleTenantWhatsAppMessage } = await import('./tenantAssistant/assistant');
+  await handleTenantWhatsAppMessage(serviceClient, {
+    orgId: target.orgId,
+    tenantId: target.tenantId,
+    phoneE164: fromNumber,
+    providerMessageId: input.providerEventId,
+    body: event.body ?? null,
+    messageType: event.messageType ?? null,
+    media: event.media?.id
+      ? { id: event.media.id, mimeType: event.media.mimeType, caption: event.media.caption }
+      : null,
+    whatsappMessageId: input.inboundMessageId,
+  });
 }
 
 /** Idempotent, signature-verified inbound WhatsApp webhook processing -- the one call site
@@ -665,20 +1155,30 @@ export async function processWhatsAppWebhookEvent(
   try {
     parsedBody = JSON.parse(input.rawBody);
   } catch {
-    throw new Error('WhatsApp webhook payload is not valid JSON');
+    throw new WhatsAppWebhookPayloadError('WhatsApp webhook payload is not valid JSON');
   }
 
-  const kind = provider.classifyWebhookEvent(parsedBody);
-  if (kind === 'status_callback') {
-    return processStatusCallback(serviceClient, provider, parsedBody);
-  }
-  if (kind === 'message') {
-    return processInboundMessage(serviceClient, provider, parsedBody);
+  // One delivery can batch several events (WA-02). They are processed in order; each is
+  // independently idempotent, so if one fails part-way the route answers 500, Meta redelivers the
+  // whole batch, and the events already recorded are skipped as already processed.
+  const events: NonNullable<ProcessWhatsAppWebhookResult['events']> = [];
+  for (const single of provider.splitWebhookPayload(parsedBody)) {
+    const kind = provider.classifyWebhookEvent(single);
+    if (kind === 'status_callback') {
+      events.push(await processStatusCallback(serviceClient, provider, single));
+    } else if (kind === 'message') {
+      events.push(await processInboundMessage(serviceClient, provider, single));
+    } else {
+      // Unrecognized event shape (e.g. a template-status update this integration doesn't model)
+      // -- accept and ignore. A real signature already proved authenticity; Meta should not keep
+      // retrying an event this app deliberately doesn't act on.
+      events.push({ alreadyProcessed: false, eventType: 'unknown' });
+    }
   }
 
-  // Unrecognized event shape (e.g. a payload type this integration doesn't model, or Meta's own
-  // subscription-verification traffic arriving as a POST) -- accept and ignore. A real signature
-  // already proved authenticity; Meta should not keep retrying an event this app deliberately
-  // doesn't act on.
-  return { alreadyProcessed: false, eventType: 'unknown' };
+  return {
+    alreadyProcessed: events.length > 0 && events.every((e) => e.alreadyProcessed),
+    eventType: events[0]?.eventType ?? 'unknown',
+    events: events.map((e) => ({ eventType: e.eventType, alreadyProcessed: e.alreadyProcessed })),
+  };
 }

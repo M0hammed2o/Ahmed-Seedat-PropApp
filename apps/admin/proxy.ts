@@ -29,6 +29,7 @@ const PROTECTED_ROUTE_PREFIXES = [
   '/accounting',
   '/documents',
   '/notifications',
+  '/conversations',
   '/announcements',
   '/reports',
   '/portal',
@@ -160,8 +161,18 @@ const CSRF_EXEMPT_PATHS = new Set([
   '/api/v1/billing/webhook',
   '/api/v1/webhooks/resend',
   '/api/v1/webhooks/whatsapp',
+  // Cemetery channels (migration 197): signature-authenticated (Meta X-Hub-Signature-256 / relay HMAC, both
+  // fail closed in lib/cemetery/messaging/webhookAuth.ts), never cookie-bearing; same gap as resend above.
+  '/api/v1/webhooks/cemetery/whatsapp',
+  '/api/v1/webhooks/cemetery/sms',
+  // Cemetery public website enquiries (migration 200): called cross-origin from the cemetery's own website with no
+  // cookie; the route enforces the organisation's exact-origin allow-list, rate limits and the consent check.
+  '/api/v1/public/cemetery/enquiries',
   // Smart Utility meter gateways (bearer-token authenticated device pushes, never cookie-bearing).
   '/api/v1/integrations/meters/ingest',
+  // Municipal statement e-mails (migration 223): HMAC-signed by the inbound-mail relay (fails closed when
+  // MUNICIPAL_INBOUND_WEBHOOK_SECRET is unset) plus a per-account address token; never cookie-bearing.
+  '/api/v1/webhooks/municipal-statements',
 ]);
 
 /**

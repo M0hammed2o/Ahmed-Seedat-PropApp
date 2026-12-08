@@ -107,6 +107,58 @@ export const TENURE_LABEL: Record<CemeteryTenureModel, string> = {
   land_sale: 'Grave plot sale (land)',
 };
 
+/** A reservation's expiry position (migration 189). `today` is the South African business date (YYYY-MM-DD). */
+export type ReservationExpiry =
+  | { kind: 'open' }
+  | { kind: 'active'; daysLeft: number }
+  | { kind: 'expiring'; daysLeft: number }
+  | { kind: 'lapsed' }
+  | { kind: 'held' }
+  | { kind: 'review' };
+
+/** Reservations ending within this many days are flagged on the overview. */
+export const RESERVATION_WARNING_DAYS = 14;
+
+export function reservationExpiry(input: {
+  reservedUntil: string | null;
+  holdReason: string | null;
+  occupied: boolean;
+  today: string;
+}): ReservationExpiry {
+  if (!input.reservedUntil) return { kind: 'open' };
+  const daysLeft = Math.round(
+    (Date.parse(`${input.reservedUntil}T00:00:00Z`) - Date.parse(`${input.today}T00:00:00Z`)) /
+      86_400_000,
+  );
+  if (daysLeft >= 0) {
+    return daysLeft <= RESERVATION_WARNING_DAYS
+      ? { kind: 'expiring', daysLeft }
+      : { kind: 'active', daysLeft };
+  }
+  if (input.holdReason) return { kind: 'held' };
+  if (input.occupied) return { kind: 'review' };
+  return { kind: 'lapsed' };
+}
+
+export function reservationExpiryText(e: ReservationExpiry): string {
+  switch (e.kind) {
+    case 'open':
+      return 'No end date: does not expire';
+    case 'active':
+      return `Ends in ${e.daysLeft} days`;
+    case 'expiring':
+      return e.daysLeft === 0
+        ? 'Ends today'
+        : `Ends in ${e.daysLeft} day${e.daysLeft === 1 ? '' : 's'}`;
+    case 'lapsed':
+      return 'Lapsed: released by the next daily run';
+    case 'held':
+      return 'Lapsed, kept by an expiry hold';
+    case 'review':
+      return 'Lapsed on a site with a burial: needs a decision (never released automatically)';
+  }
+}
+
 export function formatZar(n: number, opts: { cents?: boolean } = {}): string {
   return new Intl.NumberFormat('en-ZA', {
     style: 'currency',

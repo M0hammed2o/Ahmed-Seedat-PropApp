@@ -40,6 +40,27 @@ export const RATE_LIMITS = {
   // brute-forced (GoTrue's own hashed_token is not a UUID, so this matters more than the
   // invite-accept case above).
   staffActivationAttemptsPerMinute: 10,
+  // Phase 0 (TD-82, 2026-11-01): the public applicant routes (/api/v1/apply/:token/*) had no limit
+  // at all, including OCR (a paid Google call per document) and uploads. Per token (one
+  // application) and per source IP (generous: an office or a mobile carrier can put many
+  // applicants behind one address). OCR is limited per hour; extraction of a completed document is
+  // already idempotent, so a real applicant never needs more than a handful.
+  publicApplicationRequestsPerMinutePerToken: 60,
+  publicApplicationRequestsPerMinutePerIp: 120,
+  publicApplicationOcrPerHourPerToken: 20,
+  publicApplicationOcrPerHourPerIp: 100,
+  // Cemetery public website and holder portal (migrations 200/201). Per source IP and, for submissions, per website
+  // key. The database adds its own per-contact throttles behind these (3 enquiries a day, 3 sign-in codes per 15 min).
+  cemeteryPublicCataloguePerMinutePerIp: 60,
+  cemeteryPublicSubmitPerHourPerIp: 10,
+  cemeteryPublicSubmitPerHourPerKey: 300,
+  cemeteryPortalStartPer15MinPerIp: 10,
+  cemeteryPortalVerifyPer15MinPerIp: 30,
+  cemeteryPortalRequestsPerMinutePerIp: 60,
+  // TD-103 (2026-12-06): staging a rental schedule parses and reconciles a whole workbook on the
+  // server (bounded, but CPU-heavy). Signed-in principals/managers only; a real import needs a
+  // handful of uploads.
+  rentalScheduleStagesPerHourPerUser: 30,
 } as const;
 
 export const BIOMETRIC_LOCK_DEFAULT_TIMEOUT_SECONDS = 60;

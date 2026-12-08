@@ -46,6 +46,7 @@ export default async function NewTenantPage() {
       .from('properties')
       .select('id, nickname')
       .eq('org_id', activeOrg.orgId)
+      .neq('status', 'archived')
       .order('nickname', { ascending: true }),
     supabase
       .from('units')

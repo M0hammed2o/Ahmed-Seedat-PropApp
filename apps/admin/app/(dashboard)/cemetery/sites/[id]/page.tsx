@@ -11,6 +11,7 @@ import {
   loadPayments,
   loadPurchasers,
   loadSiteEvents,
+  sastDate,
   withBalances,
   type BurialRow,
   type SiteEventRow,
@@ -26,15 +27,23 @@ import {
   SALE_STATUS_PILL,
   formatDate,
   formatZar,
+  reservationExpiry,
+  reservationExpiryText,
   tenureTerms,
 } from '@/lib/cemetery/terms';
 import { UUID } from '@/lib/cemetery/http';
+import { directionsUrl, GPS_SOURCE_LABEL, type GpsSource } from '@/lib/cemetery/locations';
+import { SiteLocationForm } from '@/components/cemetery/map/MapForms';
 
 export const dynamic = 'force-dynamic';
 
 const EVENT_LABEL: Record<SiteEventRow['event_type'], string> = {
   reserved: 'Reserved',
   reservation_released: 'Reservation released',
+  reservation_expired: 'Reservation lapsed (end date passed)',
+  reservation_extended: 'Reservation end date changed',
+  reservation_hold_set: 'Expiry hold placed',
+  reservation_hold_cleared: 'Expiry hold lifted',
   sold: 'Sold / rights granted',
   sale_cancelled: 'Sale cancelled — returned to sale',
   withdrawn: 'Withdrawn (unavailable)',
@@ -146,6 +155,8 @@ export default async function GraveSitePage({ params }: RouteParams) {
               widthM: site.width_m != null ? Number(site.width_m) : null,
               siteType: site.site_type,
               notes: site.notes,
+              reservedUntil: site.reserved_until,
+              reservationHoldReason: site.reservation_hold_reason,
             }}
             purchasers={purchasers.map((p) => ({ id: p.id, name: p.full_name }))}
             terms={terms}
@@ -185,14 +196,51 @@ export default async function GraveSitePage({ params }: RouteParams) {
                   value={reservedFor ? reservedFor.full_name : '—'}
                   href={reservedFor ? `/cemetery/purchasers/${reservedFor.id}` : undefined}
                 />
-                <Item label="Reserved until" value={formatDate(site.reserved_until)} />
+                <Item
+                  label="Reserved until"
+                  value={`${formatDate(site.reserved_until)} · ${reservationExpiryText(
+                    reservationExpiry({
+                      reservedUntil: site.reserved_until,
+                      holdReason: site.reservation_hold_reason,
+                      occupied: site.burial_status === 'occupied',
+                      today: sastDate(),
+                    }),
+                  )}`}
+                />
+                {site.reservation_hold_reason ? (
+                  <Item label="Expiry hold" value={site.reservation_hold_reason} wide />
+                ) : null}
               </>
             ) : null}
             {site.sale_status === 'unavailable' ? (
               <Item label="Why unavailable" value={site.unavailable_reason ?? '—'} wide />
             ) : null}
             <Item label="Internal notes" value={site.notes ?? '—'} wide />
+            {site.latitude != null && site.longitude != null ? (
+              <Item
+                label="GPS (guidance only)"
+                value={`${Number(site.latitude).toFixed(6)}, ${Number(site.longitude).toFixed(6)} · ${
+                  GPS_SOURCE_LABEL[site.gps_source as GpsSource] ?? site.gps_source ?? ''
+                }${site.gps_accuracy_m != null ? ` · ±${Number(site.gps_accuracy_m)} m` : ''} — directions`}
+                href={directionsUrl(Number(site.latitude), Number(site.longitude))}
+                wide
+              />
+            ) : (
+              <Item label="GPS" value="Not recorded" wide />
+            )}
           </dl>
+          {ctx.canManage ? (
+            <details className="mt-4 text-sm">
+              <summary className="cursor-pointer text-primary">Record GPS location</summary>
+              <div className="mt-3">
+                <SiteLocationForm
+                  siteId={site.id}
+                  latitude={site.latitude == null ? null : Number(site.latitude)}
+                  longitude={site.longitude == null ? null : Number(site.longitude)}
+                />
+              </div>
+            </details>
+          ) : null}
         </Panel>
 
         <Panel title={terms.holder}>

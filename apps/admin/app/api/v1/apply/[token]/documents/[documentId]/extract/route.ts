@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { applyRouteRateLimit } from '@/lib/applyRateLimit';
 import type { DocumentType } from '@propvault/types';
 import { getServerSupabaseClient, getServiceRoleClient } from '@/lib/supabase/server';
 import { canUseOcr } from '@/lib/subscriptionEntitlements';
@@ -27,8 +28,10 @@ const MAX_ATTEMPTS = 3;
  * "same document -> no unlimited OCR jobs"). A previously-failed attempt may retry, capped at
  * MAX_ATTEMPTS so a broken document can't spin indefinitely.
  */
-export async function POST(_request: NextRequest, { params }: RouteParams) {
+export async function POST(request: NextRequest, { params }: RouteParams) {
   const { token, documentId } = await params;
+  const limited = await applyRouteRateLimit(request, token, 'ocr');
+  if (limited) return limited;
   const supabase = await getServerSupabaseClient();
 
   const { data: appData, error: appError } = await supabase

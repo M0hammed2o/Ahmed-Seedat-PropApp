@@ -61,7 +61,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   }
 
   const service = getServiceRoleClient();
-  const limited = await rateLimitOrRespond(service, `utility-dispute:${session.userId}`, 5, 86_400);
+  const limited = await rateLimitOrRespond(`utility-dispute:${session.userId}`, 5, 86_400);
   if (limited) return limited;
 
   const supabase = await getServerSupabaseClient();

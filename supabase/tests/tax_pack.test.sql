@@ -52,10 +52,13 @@ insert into public.bank_accounts (org_id, account_class, bank_name)
 select id, 'business', 'Tax Pack Test Bank' from public.organizations where legal_name = 'Tax Pack Test Org';
 
 -- Rent invoiced + paid today (inside the current SA tax year by construction).
+reset role; -- fixture: since 241 rent schedules are written only by the database, not the table API
 insert into public.rent_schedules (org_id, lease_id, due_date, amount, status)
 select l.org_id, l.id, current_date, 9000, 'pending'
 from public.leases l join public.units u on u.id = l.unit_id join public.properties p on p.id = u.property_id
 where p.nickname = 'Tax Pack Property';
+set local role authenticated;
+set local "request.jwt.claim.sub" = 'e1000000-0000-0000-0000-000000000001';
 
 select public.invoice_rent_schedule(rs.id) from public.rent_schedules rs
 join public.leases l on l.id = rs.lease_id join public.units u on u.id = l.unit_id join public.properties p on p.id = u.property_id

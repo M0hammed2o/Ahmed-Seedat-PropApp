@@ -22,18 +22,28 @@ import {
   PieChart,
   FileText,
   Bell,
+  MessageSquare,
   Megaphone,
   PiggyBank,
   Gauge,
   Flower2,
+  Tags,
+  CalendarDays,
+  FileBadge,
+  MessagesSquare,
+  FileUp,
+  MapPin,
+  Globe,
   ReceiptText,
   Contact,
   BookOpen,
   LineChart,
+  Network,
 } from 'lucide-react';
 import { branding } from '@propvault/config';
 import { resolvePortalSession } from '@/lib/orgSession';
-import { getServerSupabaseClient } from '@/lib/supabase/server';
+import { getServerSupabaseClient, getServiceRoleClient } from '@/lib/supabase/server';
+import { getGoverningOfflineArrangement, graceEndDate } from '@/lib/commercialArrangements';
 import { resolvedAlertNotificationIds } from '@/lib/notifications';
 import { fetchAllPages } from '@/lib/pagedRead';
 import {
@@ -75,6 +85,7 @@ const NAV_SECTIONS: NavSection[] = [
   {
     label: 'Portfolio',
     items: [
+      { href: '/portfolio', label: 'Group overview', icon: navIcon(Network) },
       { href: '/properties', label: 'Properties', icon: navIcon(Building2) },
       { href: '/units', label: 'Units', icon: navIcon(DoorOpen) },
       { href: '/owners', label: 'Owners', icon: navIcon(UserCog) },
@@ -119,6 +130,7 @@ const NAV_SECTIONS: NavSection[] = [
     label: 'Communications',
     items: [
       { href: '/documents', label: 'Documents', icon: navIcon(FileText) },
+      { href: '/conversations', label: 'Conversations', icon: navIcon(MessageSquare) },
       { href: '/notifications', label: 'Notifications', icon: navIcon(Bell) },
       { href: '/announcements', label: 'Announcements', icon: navIcon(Megaphone) },
     ],
@@ -265,6 +277,13 @@ export default async function PortalLayout({ children }: { children: React.React
   // checkout/cancellation), not just organization metadata, matching PATCH .../billing/*'s own
   // super_admin-only floor at the platform-admin layer.
   const canManageBilling = !activeSupportSession && activeOrg.role === 'principal';
+  // TD-112: an overdue organisation on an ended offline arrangement gets accurate wording (not a
+  // failed-card message). Read with the service role for the signed-in member's own active
+  // organisation only; a failure falls back to the generic banner.
+  const offlineOverdue =
+    activeOrg.orgStatus === 'overdue' && !ADMIN_DEMO_MODE
+      ? await loadOfflineOverdueBanner(activeOrg.orgId)
+      : null;
   const accountMenuLinks = [
     { href: '/settings', label: 'Account settings' },
     ...(canManageOrg
@@ -312,7 +331,10 @@ export default async function PortalLayout({ children }: { children: React.React
         activeSupportSession ? (
           <SupportModeBanner session={activeSupportSession} orgName={supportSessionOrgName} />
         ) : activeOrg.orgStatus === 'overdue' ? (
-          <OverdueBillingBanner canManageBilling={canManageBilling} />
+          <OverdueBillingBanner
+            canManageBilling={canManageBilling}
+            offlineArrangement={offlineOverdue}
+          />
         ) : undefined
       }
       assistant={
@@ -335,10 +357,22 @@ function withCemeteryNav(sections: NavSection[], holderLabel: string): NavSectio
   const cemetery: NavSection = {
     label: 'Cemetery',
     items: [
+      { href: '/cemetery/operations', label: 'Cemetery operations', icon: navIcon(ClipboardList) },
       { href: '/cemetery', label: 'Cemetery register', icon: navIcon(Flower2) },
       { href: '/cemetery/sales', label: 'Grave-site sales', icon: navIcon(ReceiptText) },
       { href: '/cemetery/purchasers', label: holderLabel, icon: navIcon(Contact) },
+      { href: '/cemetery/calendar', label: 'Burial calendar', icon: navIcon(CalendarDays) },
       { href: '/cemetery/burials', label: 'Burial register', icon: navIcon(BookOpen) },
+      { href: '/cemetery/map', label: 'Cemetery map', icon: navIcon(MapPin) },
+      { href: '/cemetery/pricing', label: 'Prices and packages', icon: navIcon(Tags) },
+      { href: '/cemetery/finance', label: 'Cemetery finance', icon: navIcon(Wallet) },
+      { href: '/cemetery/maintenance', label: 'Plot maintenance', icon: navIcon(Wallet) },
+      { href: '/cemetery/collections', label: 'Collections', icon: navIcon(ReceiptText) },
+      { href: '/cemetery/statements', label: 'Statements', icon: navIcon(ReceiptText) },
+      { href: '/cemetery/documents', label: 'Rights documents', icon: navIcon(FileBadge) },
+      { href: '/cemetery/messages', label: 'Messages', icon: navIcon(MessagesSquare) },
+      { href: '/cemetery/website', label: 'Website and portal', icon: navIcon(Globe) },
+      { href: '/cemetery/import', label: 'Import records', icon: navIcon(FileUp) },
       { href: '/cemetery/reports', label: 'Cemetery reports', icon: navIcon(LineChart) },
     ],
   };
@@ -535,4 +569,22 @@ async function loadDisplayName(): Promise<string | undefined> {
     .eq('id', user.id)
     .maybeSingle();
   return data?.display_name ?? undefined;
+}
+
+async function loadOfflineOverdueBanner(
+  orgId: string,
+): Promise<{ endsOn: string; graceUntil: string | null } | null> {
+  try {
+    const serviceClient = getServiceRoleClient();
+    const arrangement = await getGoverningOfflineArrangement(serviceClient, orgId);
+    if (!arrangement) return null;
+    const { data: org } = await serviceClient
+      .from('organizations')
+      .select('overdue_since')
+      .eq('id', orgId)
+      .maybeSingle();
+    return { endsOn: arrangement.endsOn, graceUntil: graceEndDate(org?.overdue_since ?? null) };
+  } catch {
+    return null;
+  }
 }

@@ -22,7 +22,9 @@ const putSchema = z.object({
  * GET/PUT /api/v1/organizations/:orgId/notification-settings (overnight platform pass,
  * WORKLOG.md this date) -- organization-level "Communication" section (Phase 5). Manager+ only,
  * same floor as editing the organization itself. A category with no row falls back to the
- * defaults dispatchEmail()/dispatchWhatsApp() already assume (email on, WhatsApp off) --
+ * defaults dispatchEmail()/dispatchWhatsApp() actually apply (email on, WhatsApp ON: the dispatcher only
+ * refuses when a row says false) -- WA-08, 2026-11-22: this used to report WhatsApp off, which was not
+ * what happened --
  * GET synthesizes those defaults for every category so the UI always has one row per category
  * to render, without requiring a seed migration.
  */
@@ -64,7 +66,8 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
     return {
       category,
       emailEnabled: existing?.email_enabled ?? true,
-      whatsappEnabled: existing?.whatsapp_enabled ?? false,
+      whatsappEnabled: existing?.whatsapp_enabled ?? true,
+      saved: Boolean(existing),
     };
   });
 

@@ -22,15 +22,9 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const limitedByUser = await rateLimitOrRespond(
-    supabase,
-    `owner-invitation-accept:user:${user.id}`,
-    15,
-    60,
-  );
+  const limitedByUser = await rateLimitOrRespond(`owner-invitation-accept:user:${user.id}`, 15, 60);
   if (limitedByUser) return limitedByUser;
   const limitedByIp = await rateLimitOrRespond(
-    supabase,
     `owner-invitation-accept:ip:${resolveTrustedClientIp(request)}`,
     30,
     60,

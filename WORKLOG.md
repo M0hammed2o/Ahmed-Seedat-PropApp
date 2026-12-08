@@ -1,5 +1,889 @@
 # Worklog
 
+## 2026-12-08 — TD-112 offline arrangements, TD-116 upload limits, import rollout control (local only)
+
+Same local branch `feature/property-groups-onboarding`, on top of `74ff1ae`; not pushed or deployed. Production
+re-checked read-only: database head **185**, `origin/main` `b79eac0`. New migration **244** (head now **244**).
+Every test uses fictional data.
+
+- **TD-112 — approved offline commercial arrangements** (`3cc73b1`, migration 244): Platform Admin customer page,
+  super_admin only; approved trial (≤ 92 days) or offline billing (≤ 366 days) with an approval reference, a plan
+  and an end date; completes commercial setup without a card, applies the plan's limits, audits, creates no payment.
+  Expiry through the existing lifecycle sweep; the "suspended" email now goes only with a real suspension. The
+  provisioning CLI always creates new organisations gated.
+- **TD-116 interim — upload limits** (`a848ab4`): Next delivers at most 10 MiB of a body through `proxy.ts`; upload
+  routes (and the inbound statement webhook) now answer a larger declared body with 413 before parsing; the file
+  cap stays at 10 MiB so nothing that worked is refused; screens say 10 MB. Correction to the 2026-12-07 note: the 9 MB upload reached the route's validation
+  intact; it was not an end-to-end storage test.
+- **Workbook import rollout** (`ac05dec`): `RENTAL_SCHEDULE_IMPORT_MODE` / `RENTAL_SCHEDULE_IMPORT_ORG_IDS`, checked
+  before the body is read; unset on a production build means nobody.
+- Runbook: the first push is now 58 files (186–221, 223–244), then 222.
+- **Independent review (verifier agent, FAIL → fixed in `91b0600`):** a too-low file cap (M1), the missed statement
+  webhook (M2), the rollout failing open on an unexpected `NODE_ENV` (M3), a sweep/renewal race reproduced red/green
+  with two database sessions (L1), free plan changes at an arrangement's end (L3), a 500 on impossible dates (L6), the
+  rollback warning (L7), error-code consistency (L8) and a test leftover (L9). L2/L4/L5 recorded as residuals.
+- Backup/restore rehearsal (private procedure): a `db dump` restore loses the application's own policies on
+  `storage.objects`; the procedure now captures them separately.
+- **Second independent review (re-review) prompted by the brief, and its precondition fix `f2a46d5`:** an offline
+  organisation could still start a card checkout (the overdue banner even linked to it), which would have charged the
+  card on top of offline billing. Fixed in the database (pending-checkout trigger, serialised with approvals) and in
+  the app (all four checkout entry points; late gateway payments recorded and flagged). Offline-specific emails,
+  banner and billing page. Import staging payload capped at 16 MB.
+- Full verification of `bc3fade` (superseded): pgTAP 163/3,104/0; vitest 14 timeouts in the `.ts` lane, all 14 green on
+  re-run (local load, not assertions); `.tsx` lane, build, E2E 31/31, typecheck, lint and format all passed. The
+  compliance signed-URL test that failed on 2026-12-08 after the restore rehearsal passed on the fresh database.
+
+## 2026-12-07 — Upload isolation, ownership-level financial overview, provisioning tool, release preparation (local only)
+
+Same local branch `feature/property-groups-onboarding`, on top of `ca785e6`; still not pushed or deployed.
+Production re-checked read-only: database head **185**, `origin/main` `b79eac0`. No new migrations this session
+(head stays **243**). Every test uses fictional data.
+
+- **TD-107 / TD-109 — upload isolation** (`34fa944`, `0ae4154`, `a4b309b`, `a3d5549`, `7df376f`, `39e4ab4`).
+  - Uploads are parsed in a `worker_threads` worker: heap capped at 128/16 MB, a 15 s timeout that terminates it, and an
+    empty environment. One worker runs at a time with a two-place queue, behind a bounded body stage (4 at once,
+    1 per user, 30 s).
+  - The xmldom DOM is replaced for imports by `liteXml.ts`: strict, single-pass, exact depth (TD-109), and caps on
+    attributes, namespace URIs and declarations. Parts must be strict UTF-8.
+  - Measured: a 2 KB workbook at the node budget went from 382 MB to 96 MB peak RSS. On the production build, 6
+    concurrent uploads gave 3 processed and 3 refused, and the server went from 136 MB to 208 MB.
+  - Real workbook: reconciliation byte-identical after every change.
+  - Lesson: Turbopack compiles a worker only from literal `new Worker(new URL(...), { ...options })` (see DECISIONS).
+- **TD-101 — consolidated monthly financial overview** for every ownership scope, with a separate ownership-attributed
+  block; unknown values show as unavailable, never R0 (`b9d3bca`).
+- **TD-61 — utility VAT reviewed**, decision list for the accountant (`docs/UTILITY_VAT_TD61_REVIEW.md`). No posting
+  change was made.
+- **Organisation provisioning CLI** (`d34f237`, hardened in `b43cb14`): dry run by default; production needs
+  `--production` plus a plan-hash confirmation, and a local target accepts only the local demo key; no email, no
+  charges; any PENDING value blocks the step that depends on it; repeated plan keys are refused.
+- **Staff activations:**
+  - a resend restarts the 7-day window (`e531654`);
+  - a revoke that lands during a resend or link issue wins (`b43cb14`).
+- **Billing form:** keyboard focus moves into it and returns to the button.
+- **Accessibility:** axe-core checks added to the onboarding journey (`cd88a30`). They found real defects, fixed in `a4e349f`: light-theme status colours below WCAG AA (3.7:1 and 2.3:1 on white, now 5.4:1 and 5.2:1; still below AA on tinted chips, TD-115), the primary button hover at 4.28:1, unlabelled invoice line inputs and import selects, and a scroll region that could not take keyboard focus.
+- **Privacy** (`c950bdf`): two real tenant names and four client-derived amounts in a test file, the cemetery client's
+  name and two local paths were removed from the tree. They remain in unpublished history, so publication is one
+  squashed commit (DECISIONS).
+- **Independent reviews:**
+  - round 11 PASS;
+  - round 12 FAIL (the awaited `cancel()` on a real Next.js stream; a revoke/resend race), fixed;
+  - round 13 PASS.
+    New register items TD-110 to TD-115. TD-114 is pre-existing (platform request limits; details kept privately until
+    mitigated).
+- **Database upgrade, rehearsed** on the local p0 stack from 185, with production's `ensure_rls` trigger and synthetic
+  data, using the real Supabase CLI:
+  - 186–221 and 223–243 first, then 222 with `--include-all` (a plain push refuses it);
+  - data unchanged, all 237 public tables with RLS;
+  - the runbook's §1a now gives the exact commands.
+- **Release-commit verification:** the fresh replay, full suites, combined browser run and production build ran on the
+  squashed release commit itself. Their results are in the release handover, not here, because recording them in the
+  tree would change the commit they describe.
+
+## 2026-12-06 — Billing without a signed lease, opening-balance cutover, ownership filters, upload hardening, further independent review rounds (local only)
+
+Same local branch `feature/property-groups-onboarding` (17 commits on top of `868adfb`: `891e822` … `2962c98`), still
+not pushed or deployed. Production re-checked read-only: database head **185**, `origin/main` `b79eac0` (one demo-simulator
+commit, merges into this branch without conflict), no open pull requests. Client documents stay outside the repository;
+every test uses fictional data (branch-wide scan of diffs and commit messages: no client identifiers, e-mail addresses,
+phone or ID numbers, keys or non-demo JWTs).
+
+- **238 — rental agreement without a signed lease (TD-99).** A verified occupancy becomes a `leases` row flagged
+  `unsigned_agreement` (operations + finance rights, confirmed billing start, recorded billing authorisation); utility and
+  other recoverable invoices then use the unchanged lease pipeline. Recurring rent is a separate switch (off by default,
+  never before the current month, resume never back-fills — 241/242/243). Paperwork recorded later. Also fixed: the
+  primary unit of a multi-unit occupancy was arbitrary (DISTINCT reordered the ids).
+- **239 — accounting cutover (TD-100).** Opening receivables as issued `opening_balance` invoices (Dr 1100 / Cr 3900),
+  credits (2200, applied as credit applications), deposits held (1010/2100 + trust-ledger opening entry, not a receipt),
+  unallocated (2300), historical receipts as evidence only; preview with ledger impact and blocking findings (never both:
+  tenant or lease already invoiced/rent-tracked before the cutover; duplicates across batches), four-eyes approval unless
+  the principal (every line editor excluded — 241), approval hash, advisory-locked posting, reversal by voids and journal
+  reversals; UI under Accounting → Opening balances; import prefill starts every line excluded.
+- **TD-101/TD-102 (426b34c).** One ownership scope (`lib/portfolioScope.ts`) on the dashboard and Reports; occupancy
+  excludes archived units and follows the filter; open maintenance shown on occupied units without an enum change.
+- **240 — audit history follows property access (TD-104); 30 FK indexes (TD-105).**
+- **TD-103 and upload hardening.** Own ZIP central-directory reader with zlib `maxOutputLength` (600 MB bomb: old reader
+  +553 MB / 12.6 s, new +9 MB / 87 ms); then, through review rounds 3–9: workbook-wide budgets for XML nodes (elements,
+  every `=`, every `&`), formula text, cells, structure parts (10k nodes, 256 KB), depth 64, 200 namespace declarations;
+  every xmldom message fatal; only the chosen sheet is parsed; streamed body limit; bounded regexes; capped summary
+  matching. The client workbook reconciles byte-identically after every change.
+- **Independent security reviews (same reviewer agent, adversarial, rollback-only):** round 3 FAIL (3 High branch, 2 High
+  pre-existing: any accountant could reverse journals, `lease_tenants` takeover) → 241; round 4 FAIL → 242; round 5 FAIL
+  (same-month rent double charge introduced by 242) → 243; rounds 6–9 FAIL on successive XML-parser cost vectors → fixed in
+  `b6a14e9`, `b5edac9`, `c5f7f4d`, `69df7bc`, `2962c98`. Every fix has a regression test that fails before and passes after
+  (`security_review_three_241`, `review_four_followups_242`, `agreement_resume_same_month_243`, `xlsxSecurity.test.ts`).
+  Accepted Lows: operations-only users can change a rent schedule's status; `has_tenant_property_access` existence oracle
+  (random UUIDs; 22 callers); F6 races fixed by lock order but not exercisable in one transaction.
+- **Browser E2E** (`e2e/property-group-onboarding.spec.ts`, production build on p0): the 26-step journey passes at desktop,
+  tablet and phone (3/3); found and fixed a pre-existing phone overflow on the dashboard (chart grid blowout) and noted the
+  walkthrough card covering bottom-right buttons until skipped. Existing journeys (invoicing, manual invoices, unit lifecycle, ownership structures, cross-organisation 404s, browser quality): 27/27 on the build before the last parser fixes; on the final build 29/30 including the new journey, the one failure an intermittent locator ambiguity in `property-unit-lifecycle-workflow` (its own tenant is named '… Active Lease …'); the locator now matches the full refusal message and the spec passed 3 reruns (9/9 each).
+- **Upgrade test:** p0 reset to 185, production's dashboard event trigger `ensure_rls` reproduced, synthetic data seeded,
+  `supabase migration up` 186 → 243 in one run; data unchanged, behaviour checks pass. Schema parity with production at 185
+  (read-only fingerprint): columns, policies, triggers, indexes and server version identical; only `rls_auto_enable()` /
+  `ensure_rls` differ (production-only; no effect: every table enables RLS itself).
+- **Tests on the fresh replay 001 → 243:** pgTAP 162 files / 3,054 assertions / 0 failed. Vitest (serial, JSON-summarised): 2,178 passed, 0 failed, 4 skipped in 285 repository files (4 skipped = cemetery assistant real-model evaluation, needs an API key and paid calls; 3 ClamAV integration tests, need a local ClamAV). Fourth independent review round of the parser (tenth overall) PASSED at `2962c98` with only the design-bounded cost left.
+  The earlier unidentified vitest failure: most likely the XLSX fixture whose zip timestamps changed the file hash across a
+  2-second tick (deterministic now; red/green shown).
+  Unresolved: production deployment, organisation and accounts (need owner approval and client answers); a design-bounded
+  upload cost remains (≈1 s / ≈400 MB at the node cap; TD-107 worker thread); TD-61 VAT split (owner decision).
+
+## 2026-12-05 — Property groups, occupancy without a lease, rental-schedule imports (local only)
+
+Branch `feature/property-groups-onboarding` (cut from local `feature/whatsapp-ai-assistant` at
+`d57b68b`), commits `779ca3f`, `aac3407`, `bdb1570`, `b517385`, `efefb80` and this docs commit. No
+upstream: nothing pushed, merged or deployed. Trigger: a client onboarding (an owner family's
+property group) who could not record existing tenants without a lease, needed an "occupied" option,
+rent and unit capture, a group dashboard, owner-billed electricity and an Excel schedule import.
+Client documents and client-specific reports are kept outside the repository; every test uses
+fictional data. Design and limits: `docs/PROPERTY_GROUPS_AND_OCCUPANCY.md`.
+
+- **Audit first (three read-only passes).** A tenant could reach a unit only through a lease;
+  `units.status` became occupied only from an active lease; the unit form offered vacant/maintenance
+  only; the tenant form's unit choice was never stored and redirected to lease creation; invoices,
+  deposits and utility invoicing all require a lease; an active lease starts rent schedules and
+  WhatsApp reminders at once; no rental opening-balance or suspense mechanism exists; no XLSX
+  library; no entity filter anywhere. Organisation = group, `owners` (individual/company/trust) and
+  `property_owners` percentages already model entities and shared ownership, so no new hierarchy.
+- **233 occupancy without a lease.** `unit_occupancies` + `unit_occupancy_units` (one tenant, one or
+  more units, one rent; VAT explicit/zero/unspecified; optional date never defaulted; declared deposit
+  and balance; lease paperwork pending/on file/none). Awaiting verification vs confirmed; a lease
+  activation supersedes it. `units.status` now derives from an active lease OR a confirmed occupancy
+  (079 trigger replaced, `archive_unit` guarded). RPC-only writes; table write privileges revoked
+  (a test caught Supabase's default grants leaving RLS as the only barrier). Tenant form "already in
+  occupation", unit-page panel, property cards count from `units.status`, an occupied unit can no
+  longer be flipped to maintenance.
+- **234 rental-schedule import.** Minimal XLSX reader (pizzip + `@xmldom/xmldom`, already shipped,
+  now direct at the lockfile version). A real-workbook run exposed **shared formulas** (copied-down
+  cells store only a pointer), which first made headings look like records; the reader now expands
+  them. Structural detection (no fixed rows), exact BigInt recalculation, 26 issue classes, staged
+  rows with provenance, idempotent staging, one-transaction commit that creates only structure and
+  occupancies awaiting verification, compensating revert. `/imports/rental-schedule`.
+- **Group overview + assistant.** `/portfolio`: each property counted once, entity filter with
+  attributed shares, unallocated shares flagged, historical import figures separate. Six copilot
+  intents (vacancy, paperwork pending, to verify, ownership, "what can I see", imported schedule —
+  always labelled historical), all through the caller's RLS.
+- **235 (security, found during this work).** `assistant_action_decide` let a manager limited to
+  selected properties approve overdue-reminder batches or tenant broadcasts for other properties
+  (executed with the service role). Red at 234 (2 checks), green after.
+- **Client workbook (local evidence only):** two independent recalculations (Python Decimal and the
+  new importer) agree exactly on all 13 totals; the sheet's own summary omits one entity's rental,
+  shows no receipts and an outstanding figure covering one building only. Staged and committed into a
+  disposable org on p0 through the real routes: 8 properties, 51 units, 46 tenants, 46 occupancies
+  awaiting verification, 19 rows skipped, zero leases/schedules/invoices/journal/trust/messages.
+- **Tests (disposable p0 stack, this laptop), final, after 237:** fresh reset 001 → 237 clean;
+  **pgTAP 156 files, 2,929 assertions, 0 failed** (new: 233 = 34, 234 = 31, 234 conflicts = 7,
+  235 = 6, 236 = 14, 237 = 12). Before the first fresh reset, the suite on the long-lived p0 database
+  had one failure in `cemetery_reservation_expiry` (a sweep over every organisation met leftover
+  data); it failed identically with 233/234 rolled back and passes on every fresh database. **Admin
+  vitest: 280 files, 2,138 tests, 2,134 passed, 4 skipped, 0 failed** — the 2026-11-24 baseline
+  (2,091) plus 43 new (parser 20, occupancy schema 3, portfolio structure 3, copilot routing 10,
+  route integration 5, tenant form 2). One full `.test.ts` run before that reported 1 failed file
+  whose name was not captured (the output was filtered); the immediate re-run was clean and it has
+  not reproduced. `tsc --noEmit` 0 errors; ESLint (max-warnings 0) and Prettier clean on every
+  touched file. Rollback scripts 236 and 237 dry-run inside rolled-back transactions.
+- **Found by the full runs and fixed:** (1) the import commit created a row's tenant before
+  detecting a conflict, leaving an orphan tenant — conflicts are now decided first (new check red
+  against the old body); (2) `malwareScanGuards` flagged the new upload route — it parses in memory
+  and stores nothing, so it joins `PARSE_ONLY_ROUTES`, where the guard still asserts it never writes
+  to Storage; (3) `TenantForm.test.tsx` expected choosing a unit to lead to lease creation — the
+  lease flow is the default again and "already in occupation" is an explicit option (existing tests
+  unchanged). Also: a local test config had narrowed the run to `*.test.ts`; the component and spec
+  files were then run separately (counted above).
+- **Independent adversarial verification → migration 236 (2026-12-06).** A separate verifier agent
+  confirmed grants, RPC checks, lease behaviour, the 235 scope check and zero financial side effects,
+  and returned FAIL on new defects: **F1 (High)** import revert cascade-deleted records created since
+  (inspections, consent events, invitations); **F2 (Medium)** `audit_events` exposed occupancy rents
+  and import summaries to any org viewer; **F3 (Medium)** occupancy-only tenants were visible and
+  editable from every property; plus F4 (tenant visibility on record), F7 (record/activate race), and
+  undecidable approval requests after schedule deletion. 236 fixes them (catalogue-wide reference
+  check before delete, redacted audit rows + restrictive audit policy, occupancy-aware
+  `has_tenant_property_access`, unit-row locks); new pgTAP `occupancy_import_hardening_236` (14) was
+  red at 235 on every finding; the verifier's own adversarial files now pass except three probes kept
+  by design (maintenance → occupied like a lease; direct lease on an archived unit stays archived; one
+  probe the verifier itself withdrew). F6: negative amounts flagged in the preview, CHECK rejections
+  return a clear 422, cents-only API amounts. Pre-existing audit visibility for other tables: TD-104.
+- **Second independent review (of 236) → migration 237.** The 236 fixes held (two-session lock
+  probe for F7; rollback bodies identical to 101/233/234/235; full pgTAP clean). FAIL on two defects
+  236 itself introduced: **N1 (Medium)** an unverified import name-match at property Y exposed a
+  tenant leased at X to Y staff; **N2 (Low)** text comparison of schedule ids failed open on
+  non-canonical spellings. 237: pending occupancies count only for tenants without a firm link;
+  confirming requires seeing the tenant; uuid comparison, fail closed, still rejectable by an
+  all-properties user; audit `property_id` restored (N3); revert keeps rows other imports reference
+  (N4); no `source_reference` in audit (N6). pgTAP `occupancy_scope_followups_237` (12): red at 236
+  on N1/N2/N3/N6, N4 red with the 236 revert body swapped in. Revert performance: TD-105.
+- **Not done / blocked:** no browser E2E for the new pages; no staging or production deploy; no
+  organisation, accounts or import in production (needs owner approval of 186–235, the client
+  admin's real email, the family's access levels and the plan). Utilities are still enabled per
+  organisation by one audited SQL statement. New debt: TD-99 … TD-105.
+
+## 2026-11-25 — Ownership structures and workflows at tablet and phone sizes (local only)
+
+- **New e2e spec `ownership-structures.spec.ts`** (production lane, no uploads): family co-owners 50/50,
+  then a property company 70 % and a trust 30 %, created from the property Ownership tab at desktop
+  (1280), tablet (768) and phone (390) widths; stored owner types and shares checked through the API;
+  Owners list readable with no sideways scroll. **3/3 passed.**
+- **Owner form:** the owner-type select showed raw values (`individual`, `company`, `trust`); now the same
+  labels as the property Ownership panel.
+- **Workflow specs at tablet (768 px) and phone (Pixel 7)** (invoicing, manual invoice and tenant hardening,
+  property/unit lifecycle, Smart Utilities, hybrid utilities, signup, onboarding, cross-organisation 404,
+  browser quality): **65 passed, 5 failed.** Explained:
+  - Smart Utilities ×2: fails on **desktop too** today and passed yesterday: the 25th is the default billing
+    day, and a reading taken on the billing day is not used as that period's closing reading (TD-97, an
+    owner decision; the test was left unchanged because it exposes real behaviour). All earlier steps of the
+    flow passed at both sizes.
+  - Signup ×2: the test expects the organisation name, which sits in the navigation drawer below 1,024 px
+    (TD-98, recommendation only).
+  - Cross-organisation route ×1 (phone): a one-off 60 s timeout; 6/6 passed on re-run.
+- The e2e runs overwrite committed QA screenshots under `docs/qa/`; restored after each run.
+
+## 2026-11-24 — Hardening: overlapping runs, privacy scope, query performance, browser lanes (local only)
+
+Branch `feature/whatsapp-ai-assistant`, commits `bf2d38c`, `5526064`, `a523939` and this docs commit. The
+branch has no upstream: nothing pushed, merged or deployed. The laptop rebooted unexpectedly at 15:11; Docker
+and the p0 stack were restarted and Postgres recovered on its own.
+
+- **Cemetery daily job under overlapping runs (230).** A new real-database test runs two daily jobs at once.
+  No duplicate invoice was ever created (unique key), but the second run FAILED with 23505, rolling back that
+  organisation's billing and reporting the job as failed. Fixed with a per-organisation, per-month advisory
+  lock; red before, green after. Also checked by reading the SQL: statements (advisory lock + unique key),
+  reminders (idempotency keys) and the outbox (`FOR UPDATE SKIP LOCKED` with a lease) cannot double-send.
+- **Privacy audit of 227/228 (231).** Defect: WhatsApp log redaction matched phone numbers across ALL
+  organisations, so one organisation's retention setting, or a deletion linked to one organisation, redacted
+  another organisation's records. Now (organisation, number). Red before (3 checks), green after. 227: no
+  leftover permissive policies; RLS on everywhere; no defect. Account deletion now has a fingerprint test of
+  every other table (invoices, payments, journal, audit, leases, tickets unchanged), mutation-checked.
+- **Query performance, measured (232 and TD-96).** `pg_stat_statements` over a full UI sweep plus `EXPLAIN
+ANALYZE` as a real member. Six membership policies ran `has_org_role` over every membership on the platform
+  on every dashboard page load (206 ms → 5.7 ms with an indexed SECURITY DEFINER helper; identical rows for all
+  381 local users, 2,667 row sets compared). Leases, units, tenants and documents lists and the rent-collection
+  invoice read were RLS-only (leases 1,165 → 0.13 ms). Slowest statement in a 66-page sweep: 2,133 → 37 ms.
+  `visibleOrgIds()` now includes owner and tenant organisations so the filter never narrows RLS.
+- **Smart Utilities.** Each step profiled alone: none over 450 ms at this data size; last session's 8 s came
+  from concurrent lanes plus a demo simulation that no longer has a demo organisation. One real scaling
+  defect: due submissions made 3 lookups per property per run even when the pack existed (41 requests → 3).
+- **Multi-organisation tests.** Unit tests for `visibleOrgIds()` (active, revoked, invited, support, owner,
+  tenant, error) and a real-database test that explicit filters equal RLS and never widen it.
+- **Browser.** UI sweep (22 pages × desktop/tablet/phone on a production build): 66 loads, 0 flags after
+  labelling 16 unnamed checkboxes on organisation settings. A first reading reported 7 findings that came from
+  a stale `result.json` left in a reused folder; re-run in a fresh folder. Playwright production-build lane
+  against p0 (fetch preload rewrites the hard-coded ports): **63 passed, 0 failed, 4 skipped** (demo year not
+  provisioned). Dev-only ownership/lease specs against the production server: 8 passed; the 3 failures are
+  uploads refused because no malware scanner is configured (fail closed, by design).
+- **Full suites on head 232 / commit `a523939`:** pgTAP 150/150 files, 2,825 checks. Admin vitest 2,091
+  passed, 0 failed, 4 skipped (live malware-scanner test without a key: 3; real AI evaluation without a key:
+  1), 276 files, 30.5 min, including the daily-job idempotency, ordering and concurrency tests that timed out
+  last session. Type check, lint and production build clean.
+- **Not done / waiting for you:** CI run (branch never pushed), deploy approval, the five access/retention
+  decisions in `docs/SECURITY_ACCESS_MODEL.md`, live WhatsApp, inbound e-mail provider, tariff verification.
+
+## 2026-11-23/24 (overnight) — Verification baseline, scheduling, privacy, performance and UI sweep (local only)
+
+Branch `feature/whatsapp-ai-assistant`. Commits `a317659` … `ddfb741` and this docs commit (local; nothing pushed, merged or deployed).
+
+- **Daily-job timeouts (2 tests).**
+  - **Cause:** the jobs ran strictly in series, so run time was the sum of every job (22 s locally). On top of that, the municipal step loaded every account's full inputs just to detect that nothing had changed (3.7 s).
+  - **Fixes:**
+    - phased orchestration with three concurrent lanes, every documented ordering kept;
+    - migration 226 change-stamps with a fair due-list;
+    - cemetery organisations processed concurrently.
+  - **Result:** 22.0 s → 13.1 s on the same data. Both tests pass, including on the database after it grew to 1,137 organisations, with no timeout raised.
+- **Fair, resumable municipal scheduling (226).** Triggers stamp each change. Accounts are ordered least recently attempted first and interleaved across organisations. Backoff runs from 1 h to 24 h; after 8 consecutive failures an account is parked and reported once. A success is stamped with the time the attempt started.
+- **Security (227):**
+  - property-specific announcements and tenant invitations now follow property access (5 red checks before);
+  - anonymous users can no longer query the seat-count functions;
+  - `docs/SECURITY_ACCESS_MODEL.md` records the decided and pending rules.
+- **Privacy (228, TD-92).**
+  - Account deletion now redacts the content of the person's conversations: message bodies, media, assistant context, phone numbers and WhatsApp log bodies.
+  - Kept: metadata, STOP/START records (with evidence redacted), and every financial and audit record.
+  - An optional retention period is available, empty by default; no legal period is assumed.
+  - The test caught invalid enum literals in my first draft.
+- **Municipal.**
+  - Partial payment allocation (engine 1.2.0).
+  - Large-account guard: about 0.6 s for 4,800 lines.
+  - The copilot's "needs attention" and "pending approvals" include municipal work, with confirmed and unconfirmed amounts kept apart.
+  - Ingestion runs OCR only after `requireCleanScanBeforeProcessing()`.
+  - The malware guard now covers routes that delegate to `lib/municipal/ingest.ts`; the e-mail webhook was invisible to it before.
+- **Cemetery (229).** Site history ordering was arbitrary for events written in one transaction (pgTAP failed 3/3), and paging could repeat or skip rows. Fixed with a `clock_timestamp()` default and an id tie-breaker.
+- **UI sweep: 22 pages × desktop, tablet and phone, on a production build.**
+  - Dashboard, accounting, reports and properties showed the error boundary because of statement timeouts. RLS-only list reads were evaluating every organisation's rows: 2,585 ms against 4 ms with a filter.
+  - Fixed with `visibleOrgIds()`. Results are unchanged; 0 timeouts after, against 10–12 per run before.
+  - Also fixed: page-header overflow on phones (59 px) and two unlabelled settings fields.
+  - Remaining RLS-only reads are listed in TD-96.
+  - Pilot rehearsal: 10/10.
+- **Full suites on this laptop.**
+  - Admin vitest: 2,077 passed, 1 failed, 4 skipped, in 30 min. The failure was the daily-job idempotency timeout, since fixed by the cemetery change: the daily-jobs suite now passes 13/13 on the grown database.
+  - pgTAP: 147/147 files, 2,798 checks.
+- **Environment.**
+  - My own `next start` servers on port 3107 were started and stopped several times.
+  - The p0 auth service stalled briefly under load once and recovered on its own.
+  - No other project's processes were touched.
+
+## 2026-11-23 (evening) — Municipal financial review, migrations 224–225, statement samples, pilot rehearsal (local only)
+
+Branch `feature/whatsapp-ai-assistant`. Full record: `docs/MUNICIPAL_RECONCILIATION.md` §11–17;
+pilot script: `docs/MUNICIPAL_PILOT_SCRIPT.md`.
+
+**Before starting**
+
+- Backed up the tracked diff and untracked files (verified: patch applies in reverse, 96 untracked
+  entries) to `Downloads/PropValt-backups/`.
+- Committed the existing work locally in six logical commits: `23dd1c8` security, `32cac8c` 218,
+  `c030008` WhatsApp, `68524ac` TD-93, `e3336b9` municipal, `87a352f` docs.
+- `managerCopilot.ts` and `proxy.ts` were staged in their pre-municipal form for the WhatsApp
+  commit.
+- No push, merge or deploy. No junctions.
+
+**Financial review.** An independent reviewer got only the code and found 1 high, 10 medium and 9
+low/uncertain issues. I confirmed each in the code. Fixes:
+
+- **Engine 1.1.0.** Credit episodes; decisions survive corrections; reversals and split payments;
+  VAT and stepped lines; July detection by date range; multipliers; main versus check meters; paging;
+  conditional writes.
+- **Migration 224.**
+  - Tenant credit only from confirmed or agreed money, never on landlord-only accounts.
+  - Corrections supersede the statement they name.
+  - Run lock.
+  - Inbound retries and sender verification.
+  - Tariff schedules.
+- **Red, then green.**
+  - `engine.review.test.ts`: 18 of 19 fail on 1.0.0.
+  - pgTAP 224: checks 4, 5, 8 and 12 fail against the 223 allocation function.
+
+**Statement samples.**
+
+- Public eThekwini (text layer) and Johannesburg (image transcription) samples are in a parser
+  harness.
+- The parser had taken "VAT Number" as the account number with 0.9 confidence, missed the date,
+  total, payment and energy line, counted VAT twice, and treated "Excl. VAT" as VAT. All fixed.
+- No Tshwane or Cape Town sample exists publicly.
+
+**Ingestion.**
+
+- Type and signature check.
+- Scanner unavailable now returns 503 (temporary).
+- E-mail: SPF/DKIM/DMARC check, verified sender domains, retries with an attempt limit.
+- Daily job step 8: scheduled re-runs, failure reports and manager notifications. It has a 60 s
+  budget, because it runs inside the HTTP job.
+
+**Tariffs.** 5 official schedules transcribed and loaded **unverified** (Cape Town, Tshwane,
+eThekwini). The engine uses none until a named person verifies each one.
+
+**Dashboard.**
+
+- Outstanding-tasks list and integration status.
+- Tenant-credit amounts: given versus available.
+- Verified sender domains.
+- Review form keeps tariff code, readings and multiplier. Before this, "Save corrections" erased
+  them.
+
+**Security.**
+
+- 225: `utility_responsibility_settings` was a real cross-property leak; fixed and proven red then
+  green.
+- `property_expected_categories` was already isolated indirectly.
+- TD-91 remainder and TD-92 (conversation retention) re-verified as open; both are owner decisions.
+
+**Invoice-number test.**
+
+- Check 3 asserted a global invariant that nothing maintains, and failed on data other suites
+  leave behind.
+- Scoped it to the scenario's own rows; the numbering behaviour is unchanged.
+
+**Pilot rehearsal.**
+
+- Ten steps on a production build against p0, with synthetic data.
+- It found a real assistant gap: "Was my credit carried forward?" ignored the open lost-credit
+  finding. Fixed, with a regression test.
+
+**Environment disclosures.**
+
+- Stopped my own stale `next start` (port 3107) from this morning's smoke test.
+- The Docker CLI hung again; p0 auth stalled briefly under load and recovered on its own.
+- No other project's processes were touched.
+
+## 2026-11-23 — Municipal credit detection and reconciliation (migration 223); municipal reporting date bug fixed (local only)
+
+Branch `feature/whatsapp-ai-assistant`. Full record: `docs/MUNICIPAL_RECONCILIATION.md`.
+
+**Before starting**
+
+- Backed up uncommitted work (patch plus a tar of the untracked files, in the session scratchpad).
+- No worktree or junction was used.
+
+**Audit**
+
+- **Existing:** Smart Utilities meters, readings and consumption engine; tariffs and
+  `utility_charges`/`utility_credits`; meter-reading submissions to municipalities; documents with
+  a malware scan and OCR; `bills`.
+- **Missing:** no municipal account ledger, credit detection, disputes or inbound e-mail.
+- **Not claimed:** no municipal API exists or has been verified.
+
+**Municipal reporting failures (TD-93), fixed**
+
+- **Application defect.** The preview used a different billing period from the daily job between
+  the 21st and the 25th, so approvals never matched. `upcomingSubmission()` now applies the job's
+  rule.
+- **Fixture defect.** The test fixture was date-dependent.
+- **Result.** 9/9 pass, plus a two-year deterministic regression test.
+
+**Built (223)**
+
+- **Accounts.** Masked account numbers: the full number is not client-readable.
+- **Statements.**
+  - Versioned; immutable once confirmed; idempotent imports.
+  - Fed by PDF/image upload (scan → storage → OCR when configured → deterministic parser), a signed
+    inbound-mail webhook (fails closed), CSV and manual entry.
+- **Payments.** Our side of the account, recorded for matching.
+- **Deterministic engine.** Ten detections with classification and certainty; confirmed credit
+  is never mixed with estimates.
+- **Meter comparison.** Against verified municipal meters.
+- **Findings.**
+  - Idempotent re-runs; decision log; tenant-credit allocation only with finance and manager/owner
+    authority, bounded and never duplicated.
+  - Disputes: draft → approval → explicit submission (authorised recipients or manual) →
+    acknowledgement and outcome only with a municipal reference.
+- **Dashboard.** A property section and a portfolio panel.
+- **Copilot.** The seven brief questions.
+- **Rollback.** `supabase/rollback/20260101000223_down.sql`, executed and reapplied on p0.
+
+**Found and fixed during the build**
+
+- **Approval gap (verified red, then green).** `has_property_access(p,'owner')` includes the
+  automatic `administrator` role, which would have let an org-level accountant approve money; a
+  new exact owner check replaces it.
+- **Privacy.** Dispute letters, which carry the full number, are restricted to writers, and parsed
+  evidence is masked.
+
+**Tests (local p0, this laptop)**
+
+| Suite                                                 | Result   |
+| ----------------------------------------------------- | -------- |
+| tsc                                                   | 0 errors |
+| ESLint and Prettier (34 files)                        | Clean    |
+| Engine, parser, copilot routing and period unit tests | 60/60    |
+| Related existing unit tests                           | 97/97    |
+| pgTAP 223 + allow-list                                | 52 + 17  |
+| API integration                                       | 10/10    |
+| Municipal reporting                                   | 9/9      |
+
+The full pgTAP suite, the build and the UI smoke results are in the audit doc.
+
+**Environment**
+
+- The Docker engine hung and was restarted (Docker Desktop, docker-desktop WSL distro). It came
+  back after about 90 minutes of memory pressure, which included another project's concurrent
+  builds.
+- The p0 REST container needed a restart for a stale pool.
+
+**Not done:** no deploy, push, merge, real tenant message or municipal submission.
+
+## 2026-11-22 (b) — Security hardening SEC-02..05, WhatsApp outbox and consent, assistant and copilot improvements, pilot plan (migrations 220–222; local only, NOT committed, pushed, merged or deployed)
+
+Branch `feature/whatsapp-ai-assistant` (worktree `PropValt-cemetery`). Full record:
+
+- `docs/WHATSAPP_AI_AUDIT.md`, "Update 2026-11-22 (b)";
+- `docs/SECURITY_HARDENING_2026-11-22.md`;
+- `docs/MIGRATION_COMPATIBILITY_186_222.md`;
+- `docs/PILOT_ROLLOUT_PLAN.md`.
+
+**Security (220, 222)**
+
+- **SEC-02.** Property-level RLS on invoices, payments, rent schedules, budgets, bills, recurring
+  costs, trust ledgers, lease tenants and ownership. The financial-summary and invoice/budget
+  definer functions now check property access.
+- **New cross-org write defect (verified red, fixed).** `set_monthly_budget` and
+  `set_recurring_property_cost` let any org's accountant overwrite another org's rows.
+- **SEC-03.** The limiter always uses the service-role client (38 call sites). The revoke is
+  migration 222, to apply after the code deploy.
+- **SEC-04.** Tenant self-update trigger: email and phone only.
+- **SEC-05.** 195 functions were callable with the anon key; 25 allow-listed remain. Unguarded
+  compliance, checkout and audit-writer functions closed; default privileges closed; regression
+  allow-list test added.
+
+**WhatsApp (221)**
+
+- Outbox with retry and backoff, dead letter, requeue and payload purge.
+- `system_job_runs` with a stale-run alert and dead-letter notifications.
+- Media download, scan, store and attach to the ticket.
+- Consent log and preferences.
+- Tenancy selection for shared numbers.
+- `whatsapp_messages` readable by managers only.
+- WA-08: the settings screen now shows the real default.
+
+**Assistant and copilot**
+
+- Assistant: follow-up context; isiZulu routing (replies held for review); vendor-neutral
+  classifier registry; approval notices to tenants.
+- Copilot: reminder status, inspections, property and portfolio summaries, tenant updates (on
+  approval), optional automatic overdue reminders.
+
+**Dashboard.** Tenant panel, Activity and Delivery tabs, mobile layout.
+
+**Tests**
+
+| Gate                                   | Result                                                                              |
+| -------------------------------------- | ----------------------------------------------------------------------------------- |
+| tsc                                    | 0 errors                                                                            |
+| ESLint and Prettier (96 changed files) | clean                                                                               |
+| `next build`                           | pass                                                                                |
+| pgTAP, whole suite                     | 140/141 files; the 1 failure is leftover data                                       |
+| Vitest, targeted                       | 423/430; the 7 failures are municipal reporting, which also fail at the base commit |
+| Unit tests                             | 139/139                                                                             |
+| Playwright smoke, desktop and phone    | pass                                                                                |
+
+- **Found and fixed by the tests:** the per-row RLS was too slow for 444 invoices (4.7 s); with
+  set-based helpers the same query takes 182 ms.
+- **Cemetery reservation expiry pgTAP failure:** explained as a test-isolation bug, and fixed.
+
+**Environment**
+
+- The Docker Desktop CLI hung all session. I did not restart it: other projects' containers
+  depend on it.
+  - pgTAP and migrations ran over p0's database port (55322) with a Node `pg` client.
+  - Vitest ran on the host with a fetch rewrite to p0 (55321).
+- The full serial vitest suite cannot finish on this laptop. It needs CI.
+
+**Incident (recovered).**
+
+- **What happened.** A temporary base-commit worktree used junctions to the real `node_modules`.
+  `git worktree remove` followed them and deleted 80 tracked files under `packages/`, plus
+  installed dependencies.
+- **Recovery.**
+  - The deleted files were restored with `git checkout`.
+  - The only uncommitted change there (`packages/types/src/whatsapp.ts`) came back from the
+    session-start backup patch, and this session's addition was reapplied.
+  - Dependencies were restored with `pnpm install --frozen-lockfile --force`.
+- **Verified afterwards:** every changed file present, tsc 0 errors, unit tests 139/139, build
+  pass.
+
+**Not done**
+
+- Deploy (needs owner approval) and live Meta verification.
+- AI vendor decision.
+- isiZulu review.
+- TD-91 (remaining org-level tables), TD-92 (account deletion and conversation data), TD-93.
+
+## 2026-11-22 — Overdue by date (DATA-01), co-owner revocation, tenant WhatsApp assistant, staff inbox, manager copilot (migrations 218–219; local only, NOT committed, pushed, merged or deployed)
+
+Branch `feature/whatsapp-ai-assistant` (worktree `PropValt-cemetery`), continuing 2026-11-21. Full record:
+`docs/WHATSAPP_AI_AUDIT.md`, "Update 2026-11-22".
+
+- **2026-11-21 work verified first.** Docker answered again, so the WA-01..07 fixes and SEC-01's tests were finally
+  run (they pass; see the results below).
+- **DATA-01 fixed (218).** `mark_overdue_rent_schedules()` re-runs `recompute_rent_schedule_status()` for invoiced,
+  past-due schedules; the daily job calls it before the reminder sweep. Proven red on p0 at head 216 (the 10-day-late
+  schedule stayed `invoiced`), green after.
+- **Co-owner revocation verified and fixed (218).** Red on p0: a removed co-owner still saw the property, units and
+  leases. Fixed with triggers on `property_owners` (delete, or share moved) and `owners.user_id` (unlink), plus a
+  one-off clean-up of stale `owner` grants. Every removal is written to `audit_events` as `property_access.owner_revoked`.
+  Only `owner`-role rows are touched (staff cannot hold that role).
+- **Outbound duplicate guard (218):** unique index on live outbound `whatsapp_messages (entity type, entity id,
+template)`; the migration refuses to apply if duplicates already exist.
+- **219: tenant messaging.** Settings per organisation (assistant/copilot mode, reminder switches and offsets,
+  approval rules, document links, per-tenant reply rate), the STOP list, conversations, messages, assistant actions.
+  Staff-only RLS; writes via the service role or permission-checking SECURITY DEFINER functions; no anon EXECUTE.
+- **Tenant WhatsApp assistant** (`lib/tenantAssistant/`), off by default; replies only to a sender matched to exactly
+  one tenant by an OTP-verified number. **Manager copilot** (`lib/managerCopilot.ts`) in the existing drawer for staff.
+  **Staff inbox** at `/conversations`, with six API routes. **AI-01 fixed**: the existing tenant assistant's balance
+  now uses the invoice ledger.
+- **Daily job** now follows each organisation's reminder settings (no row = old behaviour) and only sends overdue
+  notices automatically up to 14 days late by default.
+
+**Tests (p0 stack via the Docker runner, this laptop):**
+
+- pgTAP: new files 19/19 + 24/24, SEC-01 13/13. Whole suite: 137 of 138 files pass; `cemetery_reservation_expiry`
+  errors on leftover p0 cemetery data (unrelated objects; not re-checked on a reset stack).
+- vitest: 176/176 across 13 files, run serially with 60 s timeouts. In parallel with 5 s timeouts, 17 DB-backed tests
+  timed out.
+- eslint and prettier: clean on all changed files.
+- tsc: **partial**. The runner timed out twice (25 and 58 min) before Docker exec stopped answering. The host run finished: 273 errors, 0 in changed files, all cascading from `zod` not resolving in `packages/*` on the host install. A clean full type check is still owed (CI).
+
+**Not done / blocked:**
+
+- Deployment of 217–219 needs owner approval, and they sit after the undeployed 186–216.
+- AI mode needs the vendor/POPIA decisions and an API key.
+- Live Meta verification is not possible without production access and sending.
+- Photo download, an outbox/retry queue, a tenant notice when a held repair is approved, multilingual routing, and
+  SEC-02/03/04/05.
+
+## 2026-11-21 — WhatsApp + AI assistant audit; WhatsApp reliability fixes; SEC-01 anon-callable job functions (migration 217; local only, NOT pushed, merged or deployed; tests written but NOT run)
+
+Branch `feature/whatsapp-ai-assistant`, cut from `cemetery/product` 494a4cd. Nothing is committed, pushed, merged or
+deployed. No live message was sent; no production data or configuration was read or changed.
+
+**Brief:** a prospective client wants WhatsApp working end to end and an AI property-management assistant. Full
+findings, architecture, costs and the decision list are in `docs/WHATSAPP_AI_AUDIT.md`.
+
+- **SEC-01 (Critical), found by two independent read-only audit agents and then verified directly on the p0 stack
+  (head 216):**
+  - `rent_schedules_due_soon`, `rent_schedules_overdue_unreminded`, `leases_expiring_unreminded` and
+    `trials_expiring_soon` are SECURITY DEFINER and anon-executable.
+  - As `anon`, in a rolled-back transaction, `rent_schedules_due_soon(3650)` returned 16 rows from 13 organisations,
+    and `trials_expiring_soon(3650)` returned 52 org ids and legal names.
+  - Cause: migration 024's default privileges; `revoke ... from public` does not remove direct anon grants.
+  - Migration 217 revokes them (service role keeps EXECUTE); pgTAP `job_function_privileges.test.sql`.
+  - One agent also named `expire_trials_and_suspend_overdue`; on p0 it is NOT anon-executable, so it was left out.
+  - Production is Derived (not tested) to be exposed.
+- **WhatsApp fixes, application code only** (cherry-pickable onto `main`; the property WhatsApp files are identical
+  to main apart from one `export`):
+  - **WA-01:** the mock provider's signature check returned true even in a production build, so an unconfigured
+    deployment accepted forged inbound messages and status callbacks on the public webhook. It now fails closed when
+    `NODE_ENV=production`.
+  - **WA-02:** only `entry[0].changes[0]`'s first message/status was processed; the rest of a batched Meta delivery
+    were acknowledged and lost. New `splitWebhookPayload()`; the processor loops.
+  - **WA-03 / WA-04:**
+    - The message row was inserted after Meta accepted the send, so a DB error caused a re-send.
+    - The `.maybeSingle()` idempotency check returned null once two rows existed, so every later call re-sent.
+    - Now: record-before-send, `.neq('status','failed').limit(1)`, provider failures leave a visible `failed` row,
+      and a 23505 counts as `already_sent`.
+  - **WA-05:** status and inbound write errors were ignored after the ledger row was written, so Meta's redelivery
+    was skipped as "already processed". Now the ledger row is undone and the route answers 500; 400 only for non-JSON.
+  - **WA-06:** Meta's timestamp and error code are recorded.
+  - **Media / quick replies:** photos and documents arrive as `[image] caption` with the media id kept, instead of an
+    empty body.
+  - **WA-07:** reminder "sent" markers were stamped even when the send failed, permanently using up the reminder.
+    `reminderOutcomeIsFinal()` stamps only on a send or a permanent reason; staff are notified once per entity
+    (`notifyPropertyStaff({ onceOnly })`).
+  - Stale comments claiming the OTP flow and inbound route did not exist were corrected.
+- **Tests written:**
+  - `providers/__tests__/whatsapp.batching.test.ts`;
+  - `lib/__tests__/reminderOutcome.test.ts`;
+  - five new cases in `whatsappDispatch.failureHandling.test.ts` (its fake client was updated to the new query chain;
+    no assertion removed or weakened);
+  - two DB-backed route tests;
+  - the pgTAP file above.
+- **NOT RUN.** Docker Desktop stopped answering API calls mid-session (free RAM fell to 31–170 MB), taking the p0
+  stack and `p0-runner` with it. Only the catalog and anon queries above ran. tsc, eslint, vitest and pgTAP must be
+  run before any commit (`docs/WHATSAPP_AI_AUDIT.md` §12).
+- **Audit findings left open, with paydown plans:** TD-85 to TD-89.
+- **AI assistant plan** (`docs/WHATSAPP_AI_AUDIT.md` §7–§11):
+  - reuse the cemetery assistant's intent-only design and the metered AI layer (204/208);
+  - Haiku for tenant routing, Sonnet for manager tool use, Opus only for requested reports;
+  - generalise the cemetery outbox/STOP/handover tables into platform `messaging_*` tables;
+  - no AI mode until the owner decides the vendor and POPIA s72 offshore processing and updates the privacy notice.
+
+## 2026-11-19 (later) — the cemetery client: provider-test messaging, website widget, FNB requirements, verified GPS, scale, browser lanes (migrations 215–216; local only, NOT pushed, merged or deployed)
+
+Branch `cemetery/product`, commits 4c515e7 to 7322bb8. Nothing is pushed, merged or deployed. No live messaging,
+billing, debit order or real AI call is active.
+
+- **Messaging adapters** (`lib/cemetery/messaging/providers.ts`):
+  - SMSPortal (contract checked against its docs), Meta WhatsApp and the existing e-mail provider.
+  - Three modes: `off`, `provider_test` and `live`.
+  - Provider-test mode uses SMSPortal's `testMode` (validated, not sent, no credits) and sends only to an allow-list of
+    approved test numbers (`CEMETERY_TEST_RECIPIENTS`).
+  - Each organisation's credentials are a reference to a `CEMETERY_MSG_*` server secret. Secrets are never stored in
+    the database and are redacted from errors.
+  - Clickatell and BulkSMS are refused until their contracts are verified.
+- **Website widget** (`public/embed/cemetery-widget.js`): one script tag on the cemetery client's existing site shows published prices,
+  availability, an enquiry form and a portal link. It renders text only and sends no cookies; the origin allow-list is
+  enforced by the public API.
+- **FNB:** `docs/cemetery-v2/FNB_INTEGRATION_REQUIREMENTS.md`, written for the cemetery client's banker. It asks for read-only
+  transaction history first, statement files as the fallback, and debit orders only later with separate approval.
+- **215, verified grave locations:** customers see a grave's location only after a manager verifies survey-sourced
+  coordinates (immutable, audited record) and switches publishing on. Demo coordinates are fictional, placed in open
+  Karoo veld, with source `manual`, which can never be verified.
+- **216 and scale test:** at 1,200 plots and 2,850 invoices, the missing index on `credited_invoice_id` made balances
+  6.3 s and arrears about 23 s. After 216 they take 94 ms and 0.41 s. The manual test
+  `supabase/tests/manual/cemetery_maintenance_scale.psql` passes 12/12. It covers 950 billed plots for 3 months, an
+  idempotent rerun, R427,500 billed, and arrears buckets that add up.
+- **Browser lanes:** lane 1 runs on the production build (`next start`); lane 2 keeps only the specs that need a
+  deliberate production refusal turned off. `.github/workflows/e2e.yml` (manual trigger, no secrets) runs both on a
+  fresh stack. Nine stale or racy tests were fixed:
+  - six selectors;
+  - the cemetery demo, for migrations 205 and 212.
+- **Finding, not fixed (core property code):** the dashboard, accounting, reports and bank-transaction pages read
+  `rent_schedules`/`leases` without an `org_id` filter. RLS helpers then run on every organisation's rows: 2.2 ms per
+  row against an 8 s timeout. Details and the recommended fix are in TESTING.md §7.1.
+
+**Verification (this machine, disposable p0 stack, head 216):**
+
+- **pgTAP:** fresh reset, 135 files / 2,539 tests PASS. Migration 215's own suite passes 20/20 in both test time
+  zones, and its rollback is clean.
+- **Vitest:** cemetery lib and API suites 110 passed, 4 skipped. `assistant.integration` 3/3 (it needs a 60 s hook
+  timeout under load). New pure tests: 22/22 for providers, widget and coordinates.
+- **Typecheck and lint:** tsc found errors in the new files only; they are fixed, and the files changed this round
+  are clean. ESLint is clean.
+- **Browser lane 1:** every spec has passed on the production build, across a first run plus `--last-failed` reruns.
+  The last 3 needed a fresh database.
+- **Browser lane 2:** the cemetery demo passes. Seven tenant-compliance, MFA-enrolment and lease-chain tests time out
+  on the dev server here and need CI.
+- **Real AI evaluation:** BLOCKED. No `ANTHROPIC_API_KEY` is configured. R20 is approved once it is.
+
+## 2026-11-19 — the cemetery client: approved answers, OTP verification, real AI provider, scheduled statements (migrations 212–214; local only, NOT pushed, merged or deployed)
+
+Branch `cemetery/product`, commits 7316851, 9c365eb and 3ab5f98. Nothing is pushed, merged or deployed, and no live
+messaging, billing or real AI call is active.
+
+- **212, assistant knowledge:** staff-approved answers (FAQ) by topic and language. Answers can be published only by a
+  signed-in manager, who is recorded as approver. The assistant also gets plot availability (counts per section) and a
+  handover with a reason. The admin page has an "Approved answers" panel and shows each handover reason. Fictional
+  FAQ values exist only in tests and e2e. Nothing about the cemetery client's hours, banking, prices, policies or GPS is seeded.
+- **213, customer verification:** before revealing a balance, payment history, document or grave ownership, the
+  assistant checks a grave reference against the number on record, then sends a 6-digit SMS code.
+  - The code is stored as a bcrypt hash, expires after 10 minutes, allows 5 attempts and at most 3 sends per hour.
+  - It is sent directly to the SMS provider and never stored in plain text, logged, queued or sent to the AI.
+  - Every failure gets the same reply, so the assistant does not reveal whether an account exists.
+  - A verified session lasts 30 minutes and ends if the phone number changes.
+- **AI provider:** Anthropic (Claude Haiku 5.5) through the official SDK. Every call is metered and budgeted through
+  `meteredAiCall` (reserve, call, record) with a per-org limit. The model only chooses an intent from a fixed schema;
+  all facts come from database tools. Codes are routed deterministically and never reach the model. Escalation rules
+  (English, isiZulu, Afrikaans) run before the model. See `docs/cemetery-v2/AI_SAFETY_REVIEW.md`.
+- **214, scheduled monthly statements:** described in `docs/cemetery-v2/LEDGER.md`. The daily job proposes last
+  month's run; with approval on (the default), nothing is sent until a signed-in manager approves with a reason.
+- **Test fix:** `assistant_verification_code.test.sql` now scopes its code-table queries to its own conversation.
+  Leftover codes from the integration run had broken it on a used database.
+
+**Verification (this machine, disposable p0 stack):**
+
+- **pgTAP:** fresh reset to head 214 (214 migrations recorded) — **134 files, 2,519 checks, PASS**.
+  - `statement_scheduling` 13/13 and `assistant_verification_code` 15/15, both at UTC and at Etc/GMT-14.
+  - The 214 rollback leaves no objects behind (checked inside a rolled-back transaction).
+- **Typecheck and lint:** `tsc --noEmit` exit 0 and `eslint .` exit 0 in apps/admin.
+- **vitest, full application suite (head 214):** 1,790 passed, 6 failed, 4 skipped, across 249 files in 29 minutes.
+  - All 6 failures hit the 5 s default timeout.
+  - Rerun on their own, 5 of the 6 files passed outright. Protected storage passed 11/11 on its own run; its write test
+    takes 4–7.6 s, right at the limit.
+  - Phase 1 had 21 such failures.
+- **Assistant evaluation baseline (rules only, no AI):** 101 cases. Intent accuracy 49%; escalation recall 100% and
+  precision 100%.
+- **vitest:** cemetery and daily-jobs, 108 passed and 1 failed. The failure was a 5 s default timeout on a
+  real-session test that passes in 2.8 s when rerun with a longer timeout, still returning 403. Timeout-only failures
+  in the full suite are environmental (see the 2026-11-18 entry); the two real causes found there were fixed.
+- **Playwright, full suite:** 20 passed, 72 failed, 4 skipped, 2 did not run, over 3.0 h.
+  - Not a valid signal: the dev server answered 80 of 121 logged requests in more than 10 s.
+  - The Docker VM (7.67 GB) is shared by two Supabase stacks and another project's containers.
+- **Playwright, cemetery specs rerun on a warmed server with a local ClamAV:** statements passed.
+  - Assistant-admin: the FAQ save took 52 s on first compile.
+  - Maintenance: the button stayed disabled while the previous request was in flight.
+  - Management: the route was still compiling after 60 s.
+  - Product demo: ClamAV, starved of memory, took more than 30 s per scan, so the upload correctly failed closed.
+  - All four are latency or environment, not assertion failures. They need a CI runner or a quieter machine.
+- **Not run:** the 100-case real-model evaluation. It needs `ANTHROPIC_API_KEY` in git-ignored `apps/admin/.env.local`
+  and the owner's explicit authorisation of the paid test.
+
+## 2026-11-18 (later) — the cemetery client: maintenance register, verifier fixes, AI cost control, assistant v2, monthly statements (migrations 203–211; local only, NOT pushed, merged or deployed)
+
+**Changed** (branch `cemetery/product`, commits `199fe3c`..`ab418f2`).
+
+Migrations:
+
+- 203: park-wide maintenance register.
+- 204: AI usage metering and cost control, with app layer `lib/ai/costControl.ts`, `PUT /api/v1/admin/ai-budgets/:orgId` and Platform Admin → AI usage.
+- 205: billing hardening (verifier round 1).
+- 206: WhatsApp/SMS assistant v2 (`lib/cemetery/messaging/{assistant,aiIntent,service}.ts`).
+- 207: monthly statements (`/cemetery/statements`, API, daily fallback step).
+- 208–211: verifier rounds 2–5.
+
+Each migration has a rollback script that restores the earlier function bodies verbatim, and a pgTAP regression file. Docs: `docs/AI_COST_CONTROL.md`, `docs/cemetery-v2/LEDGER.md`, `docs/cemetery-v2/MESSAGING.md`.
+
+**Behaviour:**
+
+- **Register:** every plot is in exactly one category. Invoices still need a confirmed payer, and unsold or reserved plots are never customer debt.
+- **Maintenance charges:**
+  - Plot-linked only. A confirmation records the sale and rights holder it was given for.
+  - Never billed: archived payers, designated plots, and charges whose confirmation no longer matches.
+  - A charge can only name the plot's active sale.
+- **Call list:** an arrangement parks a customer only while the instalments not yet due cover what is owed. Do-not-call counts only while it is the latest outcome. Promise dates must be within 90 days, and the list is per organisation.
+- **AI:**
+  - Deny by default.
+  - Budgets are set separately from the subscription price, with 80% and 100% alerts and a hard limit.
+  - Rate limits are checked under a per-organisation lock, and calls in flight hold reservations with an estimated cost.
+  - A model needs an active price before it can be called.
+  - Months follow the South African calendar.
+- **Assistant:**
+  - Account details only after verification (the number on record plus a grave the customer holds). Verification ends if the number changes.
+  - Quotes, a maintenance explanation, and enquiries that go to the staff queue.
+  - Bookings by message are always requests.
+  - A language registry.
+  - Optional AI intent routing (mock provider only), falling back to the keyword router.
+- **Statements:**
+  - SMS by default, then e-mail, then the print list.
+  - One fallback channel; a blocked or failed fallback puts the statement on the print list.
+  - Frozen and append-only.
+  - Each statement opens at the previous closing and counts every invoice, payment and void exactly once, by recorded membership (`cemetery_statement_items`).
+  - A customer who already has a later statement is skipped for an earlier month. Runs are serialised per organisation.
+
+**Tests:**
+
+- **pgTAP, final:** fresh rebuild to 211 — **131 files, 2,475 checks, PASS**.
+- **pgTAP, earlier:** the full suite on a fresh rebuild to 208 ran 128 files and 2,442 checks; one expectation needed updating for the language registry and now passes. At 211 on the used database, 130 of 131 files pass. The one failure, `invoice_number_resync`, is caused by leftover integration-test invoice numbers; it passes 3/3 once those are set aside in a rolled-back transaction.
+- **New pgTAP files:**
+  - billing_hardening 30
+  - assistant 29
+  - statements 24
+  - round2 22
+  - round3 18
+  - round4 9
+  - round5 6
+
+  All of these also pass at PGTZ Etc/GMT-14.
+
+- **Concurrency:** `supabase/tests/manual/statements_concurrency.sh` shows the second session timing out on the organisation lock.
+- **vitest:**
+  - Full run: 1,758 passed and 26 failed. Nearly all failures were timeouts in unrelated areas while the verifier and the dev server shared the runner. On re-run, 8 of the 11 files passed outright. Property photos passes 9/9 with a 30 s timeout but times out at the default 5 s on this machine.
+  - `lib/cemetery` + `lib/ai`: 87/87.
+  - The assistant integration test passes 3/3 against the real local database.
+- **e2e:** maintenance 1/1 and statements 1/1.
+- tsc, eslint and prettier are clean.
+
+**Independent verifier:**
+
+- Round 1 FAIL (202/203), fixed in 205.
+- Round 2 FAIL, fixed in 208.
+- Round 3 FAIL, fixed in 209.
+- Round 4 FAIL, fixed in 210.
+- Round 5 FAIL, fixed in 211.
+- Round 6 (211 + `ab418f2`): **PASS**. No High or Medium findings; randomised 18-month timelines and two-session tests found 0 invariant violations. Two Low notes: the `cfb817a` process slip (fixed by `ab418f2`), and the lock does not help REPEATABLE READ callers (none exist; the database default is read committed).
+
+Every finding was reproduced before it was fixed. The verifier's accidental round-2 leftovers were removed by a reset of the disposable stack.
+
+**Mistake:** commit `cfb817a` (211) was made while round-3 and round-4 suites failed under 211 (7/9 and 16/18). Commit `ab418f2` corrected their void expectations to the deliberate 211 rule.
+
+**Unresolved:**
+
+- A real AI provider: needs vendor and POPIA approval and a key.
+- Real SMS, WhatsApp and e-mail sending.
+- Statement automation: producing a month is a staff action.
+- isiZulu text needs a native speaker's review.
+- The cemetery client's register and payer rules.
+- Phase 0 is undeployed and the branch needs a rebase.
+- The vitest timeouts on this machine.
+
+## 2026-11-18 — the cemetery client: plot-level maintenance and collections (migration 202; local only, NOT pushed, merged or deployed)
+
+Changed: supabase/migrations/20260101000202 (+ rollback, pgTAP `cemetery_plot_maintenance_collections.test.sql`); apps/admin `lib/cemetery/collections.ts`, API `maintenance-plans/{enrol,confirm,[id]/payer}` and `collections/contacts`, pages `/cemetery/maintenance` and `/cemetery/collections`, components `MaintenanceAdmin`, `CallList`, nav; e2e `cemetery-maintenance.spec.ts`. Commits `5ae9488`, `9087992` on `cemetery/product`.
+Behaviour: maintenance plans can name the plot; one open plan per plot (DB unique index); a plot-linked plan needs an active sale and, for `rights_holder`, the current holder; plans start `pending` and are never billed until a manager confirms the payer (note required); the billing run skips a plot that changed hands or lost its sale; bulk enrolment with dry run; nominated payers; per-plot reconciliation; arrears ageing (1-30/31-60/61-90/90+), append-only contact log with promises to pay, and a follow-up priority (broken promise up; pending promise, arrangement or do-not-call parked).
+Tests: new pgTAP 29/29 (also at PGTZ Etc/GMT-14); the 12 other cemetery pgTAP files pass unchanged on the p0 stack at 001-202; vitest lib/cemetery 62/62; e2e maintenance spec 1/1 in the Linux runner; tsc, eslint, prettier clean.
+Verdict: self-verified; no independent verifier run for this slice yet.
+Unresolved: full pgTAP/vitest suite not re-run after 202 (only cemetery files + targeted); the client's real register and payer rules are needed before enrolling the cemetery client's ~1,200 plots; reminders for maintenance arrears reuse the existing weekly overdue reminder (no separate statement run yet).
+
+## 2026-11-09 (afternoon) — Cemetery public website + holder portal foundation, operations dashboard, demo E2E, restore drill (migrations 200–201; local only, NOT pushed, merged or deployed)
+
+Changed: supabase/migrations/20260101000200..201 (+ rollback, pgTAP `cemetery_public_portal.test.sql`), apps/admin public routes `/api/v1/public/cemetery/*`, hosted pages `/c/[key]` and `/c/[key]/portal`, staff pages `/cemetery/operations` and `/cemetery/website`, related-record links (invoice, sale, holder, rights documents), cemetery loading/error boundaries, `e2e/cemetery-product-demo.spec.ts`, docs (`PUBLIC_WEBSITE_AND_PORTAL.md`, `docs/phase0/PRODUCTION_SECURITY_PATCH_PLAN.md`, `CLIENT_ONBOARDING_QUESTIONNAIRE.md`).
+Bugs found by the new E2E and fixed: VAT settings save returned 403 since 193 (PostgREST upsert updates org_id, which authenticated may not update); bank statement import returned 500 since the 196 hardening (route still called the now server-only function as the user); holder page missed documents filed on the holder's sales; rights-documents list failed silently on an ambiguous holder embed; accountants got 404 on Rights documents although it is in their menu; invoice page had no h1. Malware-scan guard test failed (4 new multipart routes): documents route added to the full check; the 3 CSV/OFX parse-only routes now asserted never to store.
+Tests: pgTAP 121 files / 2,263+ assertions PASS on a fresh reset 001→201 (portal file 66/66 after verifier fixes); vitest targeted 89/89, full suite 233 files passed / 7 failed before fixes (1 real guard failure fixed, 6 load timeouts that pass in isolation); tsc and eslint PASS; E2E: main demo test PASS in one run (24.2 min, 11 workflows + website + portal + links + audit + permissions); layout test PASS (0 px sideways scroll on 8 pages, phone and tablet) after the invoice-table fix.
+Verdict: independent verifier round 1 FAIL (1 High: portal matched the original purchaser, not the current rights holder after a transfer; 2 Medium: verify timing revealed decoys, anonymisation left staff notes; 6 Low), all fixed with tests; round 2 PASS with 4 Low (3 fixed, per-IP throttle race accepted behind the fail-closed rate limiter).
+Security: production head confirmed 185 (read-only); the org-entitlement exploit reproduced and the 186 fix verified on the local production-data copy inside a rolled-back transaction. Secrets scan (gitleaks over 29 unpushed commits + uncommitted files): only the public Supabase CLI demo keys and a fake test token.
+Restore drill: PASS: row counts, money totals, rights-document and audit hashes and Storage file hashes identical after dump, wipe and restore (233 s)
+Final gates (2026-11-11, after a Docker Desktop restart): tsc PASS; eslint PASS on every changed file; format PASS. Full vitest 235 files passed / 6 failed / 1 skipped (1,745 tests passed, 11 failed); the daily-jobs orchestration failure was real (the cemetery job was unmocked) and is fixed (`6d81792`, 8/8); the rest are 5 s/10 s default timeouts in untouched database-backed files that move between tests run to run and still time out alone on this machine (invoicingRpc, onboarding, staffProvisioning) — need a clean CI runner. `next build`: compiled successfully (18.5 min), then the 60-min limit stopped it during its TypeScript step; a complete build was not observed locally. Full Playwright suite NOT run (dev-mode pages take 30–60 s here; only the new cemetery demo spec ran).
+Unresolved: real code delivery/SMS/WhatsApp, checkout and debit orders blocked; Turnstile not configured; full CI run (vitest, build, Playwright) needs a runner, which needs a push the owner has not approved.
+
+## 2026-11-09 — Cemetery product slices 3–10 + hardening (migrations 192–199; built and verified locally; NOT pushed, merged or deployed)
+
+Changed: supabase/migrations/20260101000192..199 (+ rollback and pgTAP files), apps/admin cemetery lib/routes/pages/components, apps/admin/proxy.ts (CSRF exemption for the two cemetery webhooks), docs/cemetery-v2/*.md. Branch `cemetery/product`, commits `c120d3a`..`5db6a6a`.
+Behaviour: customers, consent ledger and four-eyes transfers (192); evidence-backed customer ledger (193); burial scheduling with exclusion constraints (194); documents, payment evidence and provisional/final rights documents (195); server-only bank statement import with four-eyes matching (196); consent/STOP-aware messaging outbox with a mock provider only and a deterministic en/zu assistant (197); CSV register import with preview and rollback (198); grave coordinates, map and directions (199).
+Tests: fresh reset 001→199 on the disposable propvault_p0 stack — 120 pgTAP files, 2,193 assertions PASS before the round-3 fixes; after them the 11 cemetery files PASS 468/468 and the other 109 PASS in the same reset. App: format, tsc, eslint PASS; vitest lib/cemetery 48/48, proxy 14/14.
+Verdict: independent verifier rounds 1–3 FAILED (12, 10 and 7 findings, incl. one High: a client-supplied `recorded_by` defeated payment-evidence four-eyes); all fixed with regression tests; round 4 PASS.
+Unresolved: real messaging/payment/bank-feed providers blocked; public website API, customer portal, checkout and debit orders are design-only; backup runbook is a draft with no restore drill; Phase 0 still undeployed. After the last reset the storage container reported unhealthy (DB unaffected; pgTAP ran).
+
+## 2026-11-08 — Cemetery product slice 1: pricing catalogue (migration 191; built and verified locally; NOT pushed, merged or deployed)
+
+Changed: supabase/migrations/20260101000191_cemetery_pricing_catalogue.sql, supabase/rollback/20260101000191_down.sql, supabase/tests/cemetery_pricing_catalogue.test.sql, docs/cemetery-v2/{PRICING_CATALOGUE,DEVELOPMENT_BACKLOG,ONBOARDING_QUESTIONNAIRE,OPERATING_COST_MODEL}.md
+Behaviour: per-org, per-cemetery price books (draft → active → retired) with fixed, percentage and discount items, packages, frozen VAT treatment and a compute-only quote function; history can't be rewritten (no backdating, retired books keep their dates, active books frozen); no API/UI yet (slice 2).
+Tests: new pgTAP 98/98 (also under PGTZ Etc/GMT-14 and Etc/GMT+12). Full suite on a fresh 001→191 reset of the disposable propvault_p0 stack: 112 files, 1,925 tests, PASS (baseline at 190: 111/1,827 PASS). 4 of 4 mutants killed; concurrent overlapping activations: one wins, one gets 23P01; rollback refuses with live books (even with ON_ERROR_ROLLBACK) and succeeds on a clean DB.
+Verdict: independent verifier PASS on round 3. Rounds 1–2 failed with 10 and then 3 reproduced defects (package line moves, backdating over retired books, end-date extension, unfrozen VAT, missing audit, unquotable packages, wrong-sign fees and discounts, rollback safety); all fixed with regression tests. Its medium performance risk (activation scaling) was fixed: 400 packages went from 4.96 s to 1.05 s.
+Unresolved: Phase 0 (186–190) still undeployed (production /api/health 404, 2026-11-08), and its branch conflicts with main in 16 files (needs a rebase and re-verification before deploy). Activation checks a package with no options and with all options only; other subsets are refused at quote time. Midnight-boundary behaviour was only tested by session TZ. TS/API untouched, so lint/tsc/vitest were not re-run.
+
 ## 2026-11-03 — Rent figures paged past 1,000 rows, outstanding = balance, SAST months, demo meter simulator
 
 **Defect (found on a client demo organisation, 1,155 rent schedules):** the dashboard, reports, accounting overview and
@@ -56,7 +940,218 @@ temporary login leaves an immutable audit row naming it, so that login cannot be
 - Demo simulator: when no reading is due yet, it still sets the meter's last-reading bookkeeping from the latest
   stored reading, so freshly seeded meters are not marked offline.
 
-**Open:** TD-77 (remaining unpaged reads, collection-health cost, simulator allow-list in code).
+**Open:** TD-84 (was TD-77; remaining unpaged reads, collection-health cost, simulator allow-list in code).
+
+## 2026-11-01 — Phase 0 security and production reliability (built and tested; NOT deployed, NOT pushed)
+
+The owner approved a focused Phase 0 after the V2 audit. Scope:
+
+1. The entitlement vulnerability.
+2. `main` CI.
+3. Void, duplicate-invoice and PayFast-webhook integrity.
+4. Cemetery reservation expiry.
+5. Health, error tracking and rate limiting.
+6. Verify the demo and production.
+
+The full V2 roadmap was not started. Branch `phase0/security-reliability` (local only, from `audit/cemetery-v2`).
+
+**Plan first:**
+
+- `docs/phase0/PHASE0_PLAN.md` listed the exact files, migrations and tests per item before any code (`c7cfa37`).
+- **Read-only production facts behind the design:**
+  - head 185, 17 orgs;
+  - 0 voided invoices;
+  - 0 duplicate active rent invoices;
+  - 1 `billing_events` row;
+  - demo reservations A-030 and B-035 lapsed.
+
+**Commits (one per item):**
+
+| Commit    | Change                                                                                                                                                                                        |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `7823c09` | Format-only reformat (478 files; three Prettier passes on 28 non-idempotent files)                                                                                                            |
+| `7e0caf9` | **Migration 186:** allow-list guard trigger on `organizations` (TD-77) and three system billing functions made service-role only                                                              |
+| `077d121` | `ci.yml` repaired (TD-78): `verify` = format, lint, typecheck, build, secret scan, audit; `database-and-tests` = migrations, pgTAP, `pnpm test`. Also fixes 2 lint errors the reformat caused |
+| `e71dde4` | **Migration 187:** void reverses the income journal and reopens the schedule; rent invoicing row-locks, plus a partial unique index                                                           |
+| `17f9fbe` | **Migration 188:** PayFast webhook claim → apply → complete/fail; event-tied payment rows; 400/503/500 responses (TD-80)                                                                      |
+| `bb4577f` | **Migration 189:** reservation expiry: daily job, holds, extensions, history, overview panel (TD-83)                                                                                          |
+| `5a3ef4b` | **Migration 190:** `/api/health`, uptime workflow, self-hosted error tracking (TD-82)                                                                                                         |
+| `e59c0b4` | Rate limits on all `apply/*` routes; public routes fail closed (TD-82)                                                                                                                        |
+| `c7931cc` | A test fixture made to respect the 187 invariant                                                                                                                                              |
+| `459a995` | **Next.js 16.2.11 → 16.4.3** and a `shell-quote` override. Found by the repaired audit gate: 6 critical production advisories, already present before this work                               |
+| `fb1f2a4` | sharp override raised to `>=0.35.5` (resolves 0.35.5), the fixed version Next 16.4.3 itself requires; the old override held it at 0.35.3                                                      |
+
+**How it was tested.** A disposable second Supabase stack (`propvault_p0`) plus a Linux Node 22 container gave CI
+parity, because the laptop had about 0.2 GB of free RAM and ESLint ran out of memory on Windows. Nothing was pushed:
+the repository is public.
+
+**Results:**
+
+- **Migrations:** 001→190 from scratch.
+- **pgTAP:** 111 files, 1,827 tests, PASS. The new date tests also pass with the session at `Etc/GMT-14`.
+- **New pgTAP files:**
+  - guard 29/29 (20 fail without 186);
+  - void/duplicates 22/22 (12 fail without 187);
+  - billing state 13/13;
+  - expiry 29/29;
+  - errors/health 10/10.
+- **New vitest tests failed for the right reason before their fix:**
+  - the 4-way concurrent invoice race made 4 invoices without 187, in 3 of 3 runs;
+  - 3 of the 4 new webhook tests fail on the pre-188 code.
+- **Full `pnpm test`, final code:**
+  - packages 45/45;
+  - admin 1,641 passed, 3 skipped by design, 1 failed. The failure was a 5 s timeout in the expenses-record test
+    (untouched by Phase 0), which then passed 3 of 3 times in isolation; its first cold run took 5.45 s.
+  - The earlier run's 4 failures: 3 came from the runner sync excluding Android sources; 1 was a real fixture that
+    relied on duplicate active invoices, fixed in `c7931cc`.
+- **Demo on 186–190 (disposable stack):**
+  - provisioned: 120 sites, 10 reserved, 137 history events;
+  - the expiry run released only A-030 and B-035, logged as `reservation_expired`;
+  - re-provisioning with `CEMDEMO_EXPECT_NO_CHANGES=1` passed (8 reserved, 139 events).
+- **Browser e2e (`next dev` on the disposable stack):**
+  - `demo-year.spec` 4/4, after fixing its hard-coded 'Nov 2025' month, which broke when the window rolled on
+    2026-11-01;
+  - the cemetery module-off isolation test passed;
+  - the main cemetery flow passed reserve, extend, hold, lift and the review panel (API 200s, no 500s), but hit its
+    7-minute test timeout on the final phone-width loop, at 7–19 s per page on this machine. A clean pass of that one
+    test is still owed (staging CI).
+- **Static gates:** lint, typecheck, format, production build on Next 16.4.3, secret scan, and audit (0 critical).
+- **Production-data rehearsal** (a clone of the local copy):
+  - 185 and 186–190 applied as `postgres` in under 2.5 s each;
+  - the 28-row existing-data fingerprint (27 tables) was identical before and after;
+  - the audit's TD-77 reproduction is now refused with 42501 while profile saves work;
+  - the lifecycle sweep still runs;
+  - all five rollback scripts ran in sequence, and the 188/189 refusals were triggered.
+- **Production, read-only:**
+  - head 185, no guard trigger yet;
+  - `/` and `/login` return 200, `/api/health` returns 404 (pre-deploy);
+  - demo live spec 5/5 read-only tests;
+  - existing-org isolation 2/2.
+
+**Defects found by testing:**
+
+- the reformat moved two `eslint-disable` lines off their target;
+- a test fixture relied on duplicate active rent invoices;
+- a secret-scan false positive in a new test;
+- production's Next.js 16.2.11 has critical RCE advisories, and the old sharp override pinned a vulnerable sharp.
+
+**Unresolved:**
+
+- deployment needs the owner's approval;
+- `ci.yml` has not run on GitHub (not pushed);
+- a clean single pass of the long cemetery e2e test on a normal machine (staging CI);
+- TD-79 overdue sweep, TD-81, the TD-82 Origin skip, and the Super Admin module toggle remain open.
+
+## 2026-11-01 — Cemetery V2 audit and roadmap (AUDIT ONLY: no code, migrations or production changes)
+
+The owner asked for a full technical, functional and commercial audit before any V2 work, covering: SMS, burial
+calendar, GPS maps, certificates, transfers and resale, maintenance billing, debit orders, promotions, feedback,
+drone video, website sales, WhatsApp sales, multi-tenant security and costs.
+
+**Deliverables:** `docs/cemetery-v2/` (README with executive summary + 9 documents), on local branch
+`audit/cemetery-v2`, not pushed. Also TD-77…TD-83 in `TECHNICAL_DEBT_REGISTER.md`.
+
+**Method:**
+
+- Three read-only code audits (communications; billing/payments; storage/auth/platform) plus the cemetery module
+  traced by hand.
+- Two web-research passes (provider pricing; SA legal background).
+- Read-only production SQL and HTTP checks.
+- One write test on the **local** production-data copy, in a rolled-back transaction.
+
+**Key findings:**
+
+- **Production defect (TD-77, High):** any org manager can update their own org's `cemetery_enabled`,
+  `utilities_enabled`, `status`, `trial_ends_at` and `overdue_since`.
+  - Verified from the production catalog: the grant, the policy `organizations_update_manager_plus`, and no guard
+    trigger.
+  - Reproduced locally: rows_updated = 1, rolled back.
+- **`main` CI (TD-78):** the format check fails first, so only pgTAP gates `main`.
+- **Other pre-existing defects:** TD-79…TD-82 (overdue sweep, void without journal reversal, invoice double-click race,
+  billing webhook insert-before-process, WhatsApp settings default mismatch, lost reminder failures, no rate limit on
+  `apply/*`, Origin skip for any Authorization header, no error tracking or health endpoint).
+- **Demo data:** A-019 was returned to sale by the demo login on 2026-10-29. Two reservations (A-030, B-035) are past
+  their `reserved_until` date with no lapse job (TD-83).
+- **Daily job:** runs at about 06:02 UTC, i.e. 08:02 SAST (not 02:00 as the docs say). Last run 2026-11-01.
+- **Feature gap matrix:** 157 items: 19 existing, 28 partial, 93 missing, 17 blocked.
+- **Rent engine:** **not** reusable for maintenance fees (lease/tenant NOT NULLs, account 4000, unfiltered reports), so
+  a separate cemetery ledger is proposed.
+
+**Estimates:**
+
+- All phases: 251–364 developer-days.
+- Pilot (Phase 0 essentials + SMS outbox + documents + burial calendar + import): 56–78 dd.
+
+**Next:** owner review and approval. Nothing is to be implemented before then.
+
+## 2026-10-27 — Cemetery Management + demo year DEPLOYED to production (owner-approved items 1–4; item 4 = reserve/release only)
+
+**Deployed:**
+
+- `main` was fast-forwarded `0e0df7f` → `fd250a2` at 13:07 SAST. That is exactly the commit that staging CI run `40490208536` passed.
+- The new build was serving 215 s later. Render has no API key on this machine, so the deploy was detected when
+  `POST /api/v1/cemetery/purchasers` changed from 404 to 401.
+- Migrations 184 and 185 were applied with `supabase db push` after a dry-run listed exactly those two. Head is now 185.
+  `cemetery_enabled` is false for all 16 existing organisations. `invoice_number_seq` went from 3 to 2296, and the demo's
+  rent invoices are numbered INV-002297 to INV-002486 with no duplicate numbers.
+- **Backup:** daily backup `2026-10-27T00:47Z` COMPLETED; PITR is off.
+
+**Blocker found before deploy, and fixed:**
+
+- Staging CI on the docs-only commit `9921d96` failed when it ran at 00:10 SAST.
+- Cause: pgTAP and the browser specs used UTC dates (`current_date`, and a hard-coded `'2026-10-26'`), but the module
+  enforces chronology against `cemetery_today()` (Africa/Johannesburg).
+- `fd250a2` fixes it:
+  - the `sale_date` and `paid_on` defaults in 184 use the SAST date;
+  - the tests use the SAST date.
+- **Regression proof:** the old test aborts under session time zone UTC+14. The new test passes 68/68 under UTC+14,
+  UTC and Africa/Johannesburg.
+- CI on `fd250a2`:
+  - pgTAP 1,724;
+  - vitest 1,618 passed, 3 skipped;
+  - the demo provisioner twice;
+  - Playwright 93/93 with no retries.
+
+**Demo in production:**
+
+- Organisation `9dfbccef-…`, login `cemetery.demo@proplyst.co.za`.
+- The password is only in the git-ignored `PropValt-cemetery/.env.cemetery-demo.local`.
+- The provisioner's first run created the same totals as the local rehearsal and reconciled to the cent:
+  - rent invoiced R2,896,250 = AR journals;
+  - rent received R2,779,575 = bank journals;
+  - expenses R783,924 = journals;
+  - cemetery receipts R985,863.34 = per-sale paid totals (R973,363.34 active + R12,500 kept on 3 cancelled sales);
+  - cemetery outstanding R79,686.66.
+- The second run (`CEMDEMO_EXPECT_NO_CHANGES=1`) created nothing.
+
+**Live verification on `https://proplyst.co.za`:**
+
+- `e2e-demo/cemetery-live.spec.ts`, as the demo login:
+  - passed: dashboard, residential and commercial properties, the register of 120 sites, the year of history, reports
+    and phone layout;
+  - the write checks passed after two test-only fixes. One was a race on reading the URL; the other was an inexact
+    "Reserve" locator.
+  - Those checks: double sale → 409, overpayment → 409, reserve then release (2 history rows).
+  - Afterwards the database showed no test rows, 56 holders, 79 sales, 225 receipts, and statuses back to
+    29/10/76/5.
+- New spec `e2e-demo/cemetery-existing-org.spec.ts`, as the marketing demo organisation (cemetery off), 2/2 passed:
+  - no cemetery navigation or panel;
+  - `/cemetery*` returns 404 and the cemetery API returns 403 `cemetery_unavailable`;
+  - the dashboard, properties, units, tenants, leases, maintenance, accounting and reports all load, and the 12-month
+    table renders.
+- **UAT owner login:** stops at the Terms v1.1 consent gate. This is its existing state, not a regression (this release
+  changes no legal or consent code), and its consent was not given on its behalf.
+- **Database isolation:** as each of the 12 active members of existing organisations, in an uncommitted transaction,
+  each saw 0 cemetery rows, 0 cemetery audit rows and 0 demo properties.
+- **Existing-data fingerprint:** 18 tables, including the auth password hashes, e-mail and WhatsApp counts. It was
+  identical before the migrations, after them, after provisioning, and after the live tests.
+
+**Not done:**
+
+- No live test sale (owner chose reserve/release).
+- Render's dashboard and logs were not inspected (no API key).
+- This record and the two spec changes are on `feature/cemetery-management` / `staging/cemetery-management` only, so
+  that `main` stays on the CI-verified deployed commit.
 
 ## 2026-10-26 — Cemetery Management module, one-year property + cemetery demo, invoice-number defect (autonomous; NOT deployed)
 

@@ -1,0 +1,2 @@
+[1/1] [chromium] › e2e/cemetery-product-demo.spec.ts:964:7 › Cemetery product demonstration (fictional data) › phone and tablet layouts of the demo records do not scroll sideways
+  1 passed (13.7m)

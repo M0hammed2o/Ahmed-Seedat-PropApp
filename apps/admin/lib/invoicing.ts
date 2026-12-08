@@ -60,7 +60,7 @@ export interface InvoiceWithBalance {
   displayStatus: InvoiceDisplayStatus;
   emailedAt: string | null;
   voidedAt: string | null;
-  source: 'rent_schedule' | 'manual';
+  source: 'rent_schedule' | 'manual' | 'opening_balance';
 }
 
 /** PostgREST caps every response at `max_rows` (1000 on Supabase): larger reads are paged. */
@@ -101,7 +101,7 @@ interface InvoiceQueryRow {
   status: 'draft' | 'issued' | 'paid';
   emailed_at: string | null;
   voided_at: string | null;
-  source: 'rent_schedule' | 'manual';
+  source: 'rent_schedule' | 'manual' | 'opening_balance';
   description: string | null;
   leases: unknown;
   tenants: unknown;
@@ -159,7 +159,7 @@ export async function loadInvoicesWithBalances(
   // Schedule status is still needed for display purposes (the Overdue/Issued tie-break below), but
   // NOT for paid/balance -- that comes from invoice_payments alone.
   const leaseIds = [
-    ...new Set(invoiceRows.filter((r) => r.source !== 'manual').map((r) => r.lease_id)),
+    ...new Set(invoiceRows.filter((r) => r.source === 'rent_schedule').map((r) => r.lease_id)),
   ];
   const schedules: { id: string; lease_id: string; due_date: string; status: string }[] = [];
   for (let i = 0; i < leaseIds.length; i += LEASE_ID_CHUNK_SIZE) {
@@ -196,7 +196,8 @@ export async function loadInvoicesWithBalances(
     const property = unit?.properties;
     const tenant = row.tenants as unknown as { full_name: string } | null;
 
-    const isManual = row.source === 'manual';
+    // Only rent-schedule invoices have a schedule (manual and opening-balance invoices do not).
+    const isManual = row.source !== 'rent_schedule';
     const schedule = isManual
       ? undefined
       : scheduleByLeasePeriod.get(`${row.lease_id}:${row.period}`);
@@ -305,8 +306,9 @@ export async function loadTenantPaymentLedger(
       period: string;
     } | null;
     const description = invoice
-      ? invoice.source === 'manual'
-        ? (invoice.description ?? 'Manual invoice')
+      ? invoice.source !== 'rent_schedule'
+        ? (invoice.description ??
+          (invoice.source === 'opening_balance' ? 'Opening balance' : 'Manual invoice'))
         : `${new Date(invoice.period).toLocaleDateString('en-ZA', { month: 'long', year: 'numeric' })} Rent`
       : 'Unknown invoice';
 

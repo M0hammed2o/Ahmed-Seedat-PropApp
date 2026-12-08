@@ -93,6 +93,43 @@ describe('isTrustedOrigin', () => {
     expect(isTrustedOrigin(req)).toBe(true);
   });
 
+  it.each(['/api/v1/webhooks/cemetery/whatsapp', '/api/v1/webhooks/cemetery/sms'])(
+    'exempts the cemetery channel webhook %s regardless of origin (signature-authenticated, fails closed)',
+    (path) => {
+      const req = mutatingRequest(`http://127.0.0.1:3100${path}`, { host: '127.0.0.1:3100' });
+      expect(isTrustedOrigin(req)).toBe(true);
+    },
+  );
+
+  it('keeps the exemption to exact paths (a cemetery webhook sub-path is still origin-checked)', () => {
+    const req = mutatingRequest('http://127.0.0.1:3100/api/v1/webhooks/cemetery/whatsapp/extra', {
+      host: '127.0.0.1:3100',
+      origin: 'https://evil.example',
+    });
+    expect(isTrustedOrigin(req)).toBe(false);
+  });
+
+  it('exempts the cemetery website enquiry endpoint (cross-origin, cookie-less; the route checks the allow-list)', () => {
+    const req = mutatingRequest('http://127.0.0.1:3100/api/v1/public/cemetery/enquiries', {
+      host: '127.0.0.1:3100',
+      origin: 'https://www.example.co.za',
+    });
+    expect(isTrustedOrigin(req)).toBe(true);
+  });
+
+  it.each([
+    '/api/v1/public/cemetery/portal/start',
+    '/api/v1/public/cemetery/portal/verify',
+    '/api/v1/public/cemetery/portal/mock-pay',
+    '/api/v1/public/cemetery/portal/logout',
+  ])('keeps the cookie-bearing holder-portal route %s origin-checked', (path) => {
+    const req = mutatingRequest(`http://127.0.0.1:3100${path}`, {
+      host: '127.0.0.1:3100',
+      origin: 'https://evil.example',
+    });
+    expect(isTrustedOrigin(req)).toBe(false);
+  });
+
   it('exempts any request carrying an Authorization: Bearer header, regardless of origin', () => {
     const req = mutatingRequest('http://127.0.0.1:3100/api/v1/system/generate-rent-schedules', {
       host: '127.0.0.1:3100',

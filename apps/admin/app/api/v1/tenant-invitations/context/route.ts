@@ -25,10 +25,10 @@ export async function GET(request: NextRequest) {
   const supabase = await getServerSupabaseClient();
 
   const limited = await rateLimitOrRespond(
-    supabase,
     `tenant-invitation-context:ip:${resolveTrustedClientIp(request)}`,
     30,
     60,
+    { failClosed: true },
   );
   if (limited) return limited;
 

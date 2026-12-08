@@ -13,6 +13,7 @@ import { MoneyFlowChart } from '@/components/dashboard/MoneyFlowChart';
 import { CollectionsMixChart } from '@/components/dashboard/CollectionsMixChart';
 import { ADMIN_DEMO_MODE } from '@/lib/demoMode';
 import { fetchAllPagesResult } from '@/lib/pagedRead';
+import { visibleOrgIds } from '@/lib/activeOrg';
 import {
   earliestPeriodNeeded,
   loadPaidCentsByLeasePeriod,
@@ -162,6 +163,11 @@ export default async function AccountingOverviewPage() {
                 <Download className="mr-1.5 h-4 w-4" aria-hidden="true" /> Owner statements
               </Button>
             </Link>
+            <Link href="/accounting/cutover">
+              <Button variant="secondary" size="sm">
+                Opening balances
+              </Button>
+            </Link>
             <Link href="/accounting/payment-reports">
               <Button variant="secondary" size="sm">
                 <ReceiptIcon className="mr-1.5 h-4 w-4" aria-hidden="true" /> Payment reports
@@ -299,6 +305,8 @@ async function loadData(): Promise<AccountingOverview> {
   const chartStartIso = `${chartStart.getFullYear()}-${String(chartStart.getMonth() + 1).padStart(2, '0')}-01`;
   // Expenses back to whichever is earlier: the 9-month chart's first month or 1 January (YTD mix).
   const expensesFrom = chartStartIso < yearStart ? chartStartIso : yearStart;
+  // Explicit org scope (lib/activeOrg.ts): RLS-only list reads evaluated every organisation's rows.
+  const orgs = await visibleOrgIds();
 
   const [rentSchedulesResult, expensesResult, invoicesResult, txResult] = await Promise.all([
     // Paged past PostgREST's 1000-row cap (lib/pagedRead.ts); unpaged, the newest months were lost.
@@ -308,6 +316,7 @@ async function loadData(): Promise<AccountingOverview> {
         supabase
           .from('rent_schedules')
           .select('id, lease_id, due_date, amount, status')
+          .in('org_id', orgs)
           .order('id')
           .range(f, t),
     ),
@@ -315,6 +324,7 @@ async function loadData(): Promise<AccountingOverview> {
       supabase
         .from('expenses')
         .select('*')
+        .in('org_id', orgs)
         .gte('created_at', `${expensesFrom}T00:00:00+02:00`)
         .order('id')
         .range(f, t),
@@ -324,6 +334,7 @@ async function loadData(): Promise<AccountingOverview> {
       .select(
         'id, tenant_id, lease_id, period, amount, status, source, voided_at, invoice_payments(amount, reversed_at)',
       )
+      .in('org_id', orgs)
       // Newest billing period first; created_at ties when many invoices are issued in one run.
       .order('period', { ascending: false })
       .order('id', { ascending: true })
@@ -353,6 +364,7 @@ async function loadData(): Promise<AccountingOverview> {
   // Payments received per schedule (part-payments included) -- lib/rentCollection.ts.
   const paidByLeasePeriod = await loadPaidCentsByLeasePeriod(supabase, {
     fromPeriod: earliestPeriodNeeded(rentSchedules, chartStartIso),
+    orgIds: orgs,
   });
 
   const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -457,7 +469,9 @@ async function loadData(): Promise<AccountingOverview> {
         balance,
         paid: paidCents / 100,
         scheduleStatus:
-          r.source === 'manual' ? undefined : scheduleStatusByKey.get(`${r.lease_id}:${r.period}`),
+          r.source !== 'rent_schedule'
+            ? undefined
+            : scheduleStatusByKey.get(`${r.lease_id}:${r.period}`),
         dueDate: r.period,
         today: now,
         voidedAt: r.voided_at,

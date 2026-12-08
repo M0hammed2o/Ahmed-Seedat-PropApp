@@ -326,7 +326,10 @@ function SiteSummary({
         ) : site.saleStatus === 'reserved' ? (
           <>
             <Item label="Reserved for" value={site.reservedFor?.name ?? '—'} wide />
-            <Item label="Until" value={formatDate(site.reservedUntil)} />
+            <Item
+              label="Until"
+              value={`${formatDate(site.reservedUntil)}${site.reservationHoldReason ? ' (expiry hold)' : ''}`}
+            />
             <Item
               label="List price"
               value={site.listPrice != null ? formatZar(site.listPrice) : '—'}

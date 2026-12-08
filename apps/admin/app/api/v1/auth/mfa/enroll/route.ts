@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { RATE_LIMITS, branding } from '@propvault/config';
-import { getServerSupabaseClient, getServiceRoleClient } from '@/lib/supabase/server';
+import { getServerSupabaseClient } from '@/lib/supabase/server';
 import { rateLimitOrRespond } from '@/lib/rateLimit';
 import { resolveTrustedClientIp } from '@/lib/clientIp';
 
@@ -14,9 +14,7 @@ import { resolveTrustedClientIp } from '@/lib/clientIp';
  * `getAuthenticatorAssuranceLevel()`'s `nextLevel`).
  */
 export async function POST(request: NextRequest) {
-  const serviceClient = getServiceRoleClient();
   const limited = await rateLimitOrRespond(
-    serviceClient,
     `auth-mfa-enroll:${resolveTrustedClientIp(request)}`,
     RATE_LIMITS.mfaVerifyAttemptsPerMinute,
     60,
@@ -92,9 +90,7 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  const serviceClient = getServiceRoleClient();
   const limited = await rateLimitOrRespond(
-    serviceClient,
     `auth-mfa-enroll-verify:${resolveTrustedClientIp(request)}`,
     RATE_LIMITS.mfaVerifyAttemptsPerMinute,
     60,

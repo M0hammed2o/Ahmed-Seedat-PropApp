@@ -38,6 +38,7 @@ const NAV_SECTIONS: NavSection[] = [
       { href: '/platform-admin/processing', label: 'Processing', icon: navIcon(ScanLine) },
       { href: '/platform-admin/referrals', label: 'Referrals', icon: navIcon(Gift) },
       { href: '/platform-admin/system', label: 'System', icon: navIcon(Activity) },
+      { href: '/platform-admin/ai-usage', label: 'AI usage', icon: navIcon(Activity) },
       {
         href: '/platform-admin/email-preview',
         label: 'Email preview',

@@ -27,7 +27,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const limited = await rateLimitOrRespond(supabase, `profile-complete:user:${user.id}`, 10, 60);
+  const limited = await rateLimitOrRespond(`profile-complete:user:${user.id}`, 10, 60);
   if (limited) return limited;
 
   let body: unknown;

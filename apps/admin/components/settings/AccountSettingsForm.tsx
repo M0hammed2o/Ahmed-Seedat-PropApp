@@ -72,6 +72,7 @@ function DisplayNameSection({ initialDisplayName }: { initialDisplayName: string
         ) : null}
         <input
           required
+          aria-label="Display name"
           value={displayName}
           onChange={(e) => {
             setDisplayName(e.target.value);
@@ -129,6 +130,7 @@ function EmailSection({ initialEmail }: { initialEmail: string }) {
         <input
           required
           type="email"
+          aria-label="New email address"
           value={email}
           onChange={(e) => {
             setEmail(e.target.value);

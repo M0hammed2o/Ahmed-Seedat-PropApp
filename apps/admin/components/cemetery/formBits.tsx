@@ -57,7 +57,7 @@ export interface ApiResult<T> {
 /** JSON request with the /api/v1 error envelope unpacked. */
 export async function sendJson<T>(
   url: string,
-  method: 'POST' | 'PATCH' | 'DELETE',
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   body?: unknown,
 ): Promise<ApiResult<T>> {
   try {

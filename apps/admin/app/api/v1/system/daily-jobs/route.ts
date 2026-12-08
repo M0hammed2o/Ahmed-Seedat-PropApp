@@ -3,9 +3,12 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { getServiceRoleClient, getAdminServerEnv } from '@/lib/supabase/server';
 import { requireAdminRoleOrRespond } from '@/lib/adminApiAuth';
 import { writeAuditEvent } from '@/lib/audit';
+import { captureServerError } from '@/lib/errorTracking';
+import { finishJobRun, startJobRun } from '@/lib/systemJobRuns';
 import {
   runSubscriptionLifecycleJob,
   runStaleCheckoutExpiryJob,
+  runCemeteryReservationExpiryJob,
   runRentScheduleJob,
   runComplianceReminderJob,
   runPaymentAndLeaseReminderJob,
@@ -13,6 +16,9 @@ import {
   runPortfolioIntelligenceJob,
 } from '@/lib/systemJobs';
 import { jobFailed, runSmartUtilityJob } from '@/lib/smartUtility/jobs';
+import { runMunicipalDailyJob } from '@/lib/municipal/jobs';
+import { runConversationRetentionJob } from '@/lib/conversationRetention';
+import { runCemeteryDailyJob } from '@/lib/cemetery/jobs';
 
 /**
  * POST /api/v1/system/daily-jobs (daily-job consolidation pass, WORKLOG.md this date). Single
@@ -25,10 +31,15 @@ import { jobFailed, runSmartUtilityJob } from '@/lib/smartUtility/jobs';
  * Same dual-auth as every other system-job route: a signed-in super_admin session, or
  * `Authorization: Bearer <CRON_JOB_SECRET>`.
  *
- * Deterministic order, each job independently transactional (no cross-job database transaction):
+ * Since 2026-11-23 the jobs run in PHASES (see the orchestration comment in POST): phase 1 serial,
+ * three concurrent lanes (tenancy / cemetery / utilities), then portfolioIntelligence. The ordering
+ * below is still guaranteed WITHIN each lane; independent lanes no longer wait for each other.
+ * Each job is independently transactional (no cross-job database transaction):
  * 1. subscriptions -- trial/overdue transitions + scheduled plan-change (downgrade) application.
  *    Evaluated first so an org's paid status/entitlement is current before anything downstream
  *    reads it.
+ * 1c. cemeteryReservations (TD-83) -- releases lapsed, unprotected cemetery reservations; held and
+ *    occupied ones are only counted (lib/systemJobs.ts runCemeteryReservationExpiryJob).
  * 2. rentSchedules -- so upcoming rent obligations exist before any notification/reporting logic
  *    that might depend on them.
  * 3. compliance -- reminder sweep.
@@ -64,204 +75,151 @@ export async function POST(request: NextRequest) {
 
   const serviceClient = getServiceRoleClient();
   const runStartedAt = Date.now();
+  // Run log for monitoring (migration 221): the outbox job alerts when no run has succeeded in 26 h.
+  const jobRun = await startJobRun(serviceClient, 'daily-jobs');
 
   console.warn('[daily-jobs] run started', { startedAt: new Date(runStartedAt).toISOString() });
 
   const jobs: Record<
     | 'subscriptions'
     | 'staleCheckouts'
+    | 'cemeteryReservations'
+    | 'cemeteryOperations'
     | 'rentSchedules'
     | 'compliance'
     | 'paymentAndLeaseReminders'
     | 'ownerMonthlySummary'
     | 'portfolioIntelligence'
-    | 'smartUtility',
+    | 'smartUtility'
+    | 'municipalReconciliation'
+    | 'conversationRetention',
     { success: boolean; durationMs: number; result?: unknown; error?: string }
   > = {
     subscriptions: { success: false, durationMs: 0 },
     staleCheckouts: { success: false, durationMs: 0 },
+    cemeteryReservations: { success: false, durationMs: 0 },
+    cemeteryOperations: { success: false, durationMs: 0 },
     rentSchedules: { success: false, durationMs: 0 },
     compliance: { success: false, durationMs: 0 },
     paymentAndLeaseReminders: { success: false, durationMs: 0 },
     ownerMonthlySummary: { success: false, durationMs: 0 },
     portfolioIntelligence: { success: false, durationMs: 0 },
     smartUtility: { success: false, durationMs: 0 },
+    municipalReconciliation: { success: false, durationMs: 0 },
+    conversationRetention: { success: false, durationMs: 0 },
   };
 
-  // 1. Subscription lifecycle + scheduled plan-change application.
-  const subStart = Date.now();
-  try {
-    const result = await runSubscriptionLifecycleJob(serviceClient, actorUserId);
-    jobs.subscriptions = { success: true, durationMs: Date.now() - subStart, result };
-  } catch (err) {
-    jobs.subscriptions = {
-      success: false,
-      durationMs: Date.now() - subStart,
-      error: err instanceof Error ? err.message : 'Unknown error',
-    };
-  }
-  console.warn('[daily-jobs] subscriptions job complete', {
-    success: jobs.subscriptions.success,
-    durationMs: jobs.subscriptions.durationMs,
-  });
+  type JobName = keyof typeof jobs;
+  /** Times one job and records success or the error; never throws (one job never stops another). */
+  const runJob = async <T>(
+    name: JobName,
+    fn: () => Promise<T>,
+    succeeded: (result: T) => boolean = () => true,
+  ): Promise<void> => {
+    const start = Date.now();
+    try {
+      const result = await fn();
+      jobs[name] = { success: succeeded(result), durationMs: Date.now() - start, result };
+    } catch (err) {
+      jobs[name] = {
+        success: false,
+        durationMs: Date.now() - start,
+        error: err instanceof Error ? err.message : 'Unknown error',
+      };
+    }
+    console.warn(`[daily-jobs] ${name} job complete`, {
+      success: jobs[name].success,
+      durationMs: jobs[name].durationMs,
+    });
+  };
 
-  // 1b. Final hardening pass, "Payment history UX": sweep stale (>24h, no webhook ever received)
-  // pending checkouts to expired -- a display-classification hygiene job, not a billing outcome
-  // change, so it never emails/audits per-org the way job 1 does.
-  const staleStart = Date.now();
-  try {
-    const result = await runStaleCheckoutExpiryJob(serviceClient);
-    jobs.staleCheckouts = { success: true, durationMs: Date.now() - staleStart, result };
-  } catch (err) {
-    jobs.staleCheckouts = {
-      success: false,
-      durationMs: Date.now() - staleStart,
-      error: err instanceof Error ? err.message : 'Unknown error',
-    };
-  }
-  console.warn('[daily-jobs] staleCheckouts job complete', {
-    success: jobs.staleCheckouts.success,
-    durationMs: jobs.staleCheckouts.durationMs,
-  });
+  // Orchestration (2026-11-23): the jobs used to run strictly one after another, so the run time was
+  // the SUM of every job and grew with each new job and organisation (22 s on the local test
+  // database; the route test's 20 s limit failed). They now run in three phases. Every ordering
+  // dependency documented on the individual jobs is preserved:
+  //
+  //   Phase 1 (serial): subscription lifecycle, then stale checkouts -- organisation status changes
+  //            land before anything else reads it.
+  //   Phase 2 (three independent lanes, concurrently; each lane keeps its internal order):
+  //     tenancy:   rent schedules -> compliance -> payment/lease reminders -> owner monthly summary
+  //                (reminders and summaries must see the schedules generated in this same run)
+  //     cemetery:  reservation expiry -> operations (cemetery_* tables only, cemetery-enabled orgs)
+  //     utilities: Smart Utility monitoring -> municipal reconciliation (utility_* / municipal_* tables)
+  //   Phase 3: Portfolio Intelligence LAST, so it still reflects the settled state of every lane.
+  //
+  // The lanes write disjoint tables; shared side effects (notifications, email/WhatsApp outbox) are
+  // idempotent per entity. A failure in one lane never stops another.
 
-  // 2. Rent schedule generation.
-  const rentStart = Date.now();
-  try {
-    const result = await runRentScheduleJob(serviceClient, actorUserId);
-    jobs.rentSchedules = { success: true, durationMs: Date.now() - rentStart, result };
-  } catch (err) {
-    jobs.rentSchedules = {
-      success: false,
-      durationMs: Date.now() - rentStart,
-      error: err instanceof Error ? err.message : 'Unknown error',
-    };
-  }
-  console.warn('[daily-jobs] rentSchedules job complete', {
-    success: jobs.rentSchedules.success,
-    durationMs: jobs.rentSchedules.durationMs,
-  });
+  // Phase 1
+  await runJob('subscriptions', () => runSubscriptionLifecycleJob(serviceClient, actorUserId));
+  // Final hardening pass, "Payment history UX": sweep stale (>24h, no webhook ever received) pending
+  // checkouts to expired -- display hygiene, not a billing outcome change.
+  await runJob('staleCheckouts', () => runStaleCheckoutExpiryJob(serviceClient));
 
-  // 3. Compliance reminders.
-  const complianceStart = Date.now();
-  try {
-    const result = await runComplianceReminderJob(serviceClient);
-    jobs.compliance = { success: true, durationMs: Date.now() - complianceStart, result };
-  } catch (err) {
-    jobs.compliance = {
-      success: false,
-      durationMs: Date.now() - complianceStart,
-      error: err instanceof Error ? err.message : 'Unknown error',
-    };
-  }
-  console.warn('[daily-jobs] compliance job complete', {
-    success: jobs.compliance.success,
-    durationMs: jobs.compliance.durationMs,
-  });
+  // Phase 2
+  await Promise.all([
+    (async () => {
+      await runJob('rentSchedules', () => runRentScheduleJob(serviceClient, actorUserId));
+      await runJob('compliance', () => runComplianceReminderJob(serviceClient));
+      // WhatsApp V1 Phase E reminders: after rent-schedule generation so a schedule generated in this
+      // same run is eligible. dispatchWhatsApp's template-approval gate still applies.
+      await runJob('paymentAndLeaseReminders', () => runPaymentAndLeaseReminderJob(serviceClient));
+      // owner_monthly_property_summary reads rent/payment/maintenance state as it stands after the
+      // jobs above in this lane.
+      await runJob('ownerMonthlySummary', () => runOwnerMonthlySummaryJob(serviceClient));
+      // Migration 228 (TD-92): only organisations that configured a retention period are affected.
+      await runJob('conversationRetention', () => runConversationRetentionJob(serviceClient));
+    })(),
+    (async () => {
+      // TD-83 / migration 189 reservation expiry, then migrations 193+ maintenance billing.
+      await runJob('cemeteryReservations', () => runCemeteryReservationExpiryJob(serviceClient));
+      await runJob('cemeteryOperations', () => runCemeteryDailyJob(serviceClient));
+    })(),
+    (async () => {
+      // docs/SMART_UTILITY_ARCHITECTURE.md §9; any failed step marks the job failed.
+      await runJob(
+        'smartUtility',
+        () => runSmartUtilityJob(serviceClient),
+        (r) => !jobFailed(r),
+      );
+      // Migrations 223-226: fair, resumable re-reconciliation of accounts whose confirmed inputs
+      // changed, plus stuck inbound statement e-mails. Bounded by its own time budget.
+      await runJob(
+        'municipalReconciliation',
+        () => runMunicipalDailyJob(serviceClient),
+        (r) => r.failed === 0,
+      );
+    })(),
+  ]);
 
-  // 4. WhatsApp V1 completion pass, Phase E: rent payment reminder / rent overdue notice / lease
-  //    expiry reminder -- run last, after rent-schedule generation (2) so a schedule generated
-  //    earlier in THIS SAME run is eligible for a reminder sweep in the same pass, not one run
-  //    behind. dispatchWhatsApp's own template-approval gate (Phase K) means every dispatch inside
-  //    this job currently returns template_not_approved rather than a real send -- the sweep still
-  //    runs and stamps its own idempotency markers either way, so once Mohammed confirms approval
-  //    there is no backlog to "catch up" on, only the next scheduled run sending for real.
-  const remindersStart = Date.now();
-  try {
-    const result = await runPaymentAndLeaseReminderJob(serviceClient);
-    jobs.paymentAndLeaseReminders = {
-      success: true,
-      durationMs: Date.now() - remindersStart,
-      result,
-    };
-  } catch (err) {
-    jobs.paymentAndLeaseReminders = {
-      success: false,
-      durationMs: Date.now() - remindersStart,
-      error: err instanceof Error ? err.message : 'Unknown error',
-    };
-  }
-  console.warn('[daily-jobs] paymentAndLeaseReminders job complete', {
-    success: jobs.paymentAndLeaseReminders.success,
-    durationMs: jobs.paymentAndLeaseReminders.durationMs,
-  });
-
-  // 5. Final pre-production pass, Phase 5: owner_monthly_property_summary. Run last -- reads
-  //    rent_schedules/payment_reports/maintenance_tickets/leases as they stand at the end of this
-  //    same run, so a schedule generated by job 2 earlier in this run is already reflected. Fully
-  //    independent of every job above (no shared idempotency keys, no write-write conflicts).
-  const summaryStart = Date.now();
-  try {
-    const result = await runOwnerMonthlySummaryJob(serviceClient);
-    jobs.ownerMonthlySummary = { success: true, durationMs: Date.now() - summaryStart, result };
-  } catch (err) {
-    jobs.ownerMonthlySummary = {
-      success: false,
-      durationMs: Date.now() - summaryStart,
-      error: err instanceof Error ? err.message : 'Unknown error',
-    };
-  }
-  console.warn('[daily-jobs] ownerMonthlySummary job complete', {
-    success: jobs.ownerMonthlySummary.success,
-    durationMs: jobs.ownerMonthlySummary.durationMs,
-  });
-
-  // 6. Final pre-UAT engineering pass, Part 4: Portfolio Intelligence reconciliation. Run LAST --
-  //    reflects the day's already-settled state from every job above (a rent schedule job 2/3 just
-  //    flipped to overdue, a compliance requirement job 3 just marked overdue), not a stale
-  //    pre-sweep snapshot. Fully independent of every job above (writes only to portfolio_insights,
-  //    never a financial table), so a failure here can never corrupt or block them -- and by
-  //    running last, the reverse is also already true: every job it might read from has already
-  //    either succeeded or independently failed by the time this runs.
-  const insightsStart = Date.now();
-  try {
-    const result = await runPortfolioIntelligenceJob(serviceClient);
-    jobs.portfolioIntelligence = { success: true, durationMs: Date.now() - insightsStart, result };
-  } catch (err) {
-    jobs.portfolioIntelligence = {
-      success: false,
-      durationMs: Date.now() - insightsStart,
-      error: err instanceof Error ? err.message : 'Unknown error',
-    };
-  }
-  console.warn('[daily-jobs] portfolioIntelligence job complete', {
-    success: jobs.portfolioIntelligence.success,
-    durationMs: jobs.portfolioIntelligence.durationMs,
-  });
-
-  // 7. Smart Utility Monitoring (docs/SMART_UTILITY_ARCHITECTURE.md §9): meter health, anomaly
-  //    rules, monthly reconciliation, due municipal reading packs, deliveries/retries. Independent of
-  //    every job above (writes only to utility_* / municipal_* tables, notifications and email);
-  //    its own steps are individually caught, and any failed step marks this job failed.
-  const smartStart = Date.now();
-  try {
-    const result = await runSmartUtilityJob(serviceClient);
-    jobs.smartUtility = {
-      success: !jobFailed(result),
-      durationMs: Date.now() - smartStart,
-      result,
-    };
-  } catch (err) {
-    jobs.smartUtility = {
-      success: false,
-      durationMs: Date.now() - smartStart,
-      error: err instanceof Error ? err.message : 'Unknown error',
-    };
-  }
-  console.warn('[daily-jobs] smartUtility job complete', {
-    success: jobs.smartUtility.success,
-    durationMs: jobs.smartUtility.durationMs,
-  });
+  // Phase 3: Portfolio Intelligence reconciliation -- writes only portfolio_insights.
+  await runJob('portfolioIntelligence', () => runPortfolioIntelligenceJob(serviceClient));
 
   const overallSuccess =
     jobs.subscriptions.success &&
     jobs.staleCheckouts.success &&
+    jobs.cemeteryReservations.success &&
+    jobs.cemeteryOperations.success &&
     jobs.rentSchedules.success &&
     jobs.compliance.success &&
     jobs.paymentAndLeaseReminders.success &&
     jobs.ownerMonthlySummary.success &&
     jobs.portfolioIntelligence.success &&
-    jobs.smartUtility.success;
+    jobs.smartUtility.success &&
+    jobs.municipalReconciliation.success &&
+    jobs.conversationRetention.success;
   const totalDurationMs = Date.now() - runStartedAt;
+
+  // Phase 0 (TD-82): a failed job is a tracked error (grouped per job, optional alert), not just a
+  // line in the response body nobody reads.
+  for (const [name, job] of Object.entries(jobs)) {
+    if (!job.success) {
+      await captureServerError(new Error(job.error ?? 'job reported failure'), {
+        source: 'job',
+        route: `daily-jobs/${name}`,
+      });
+    }
+  }
 
   console.warn('[daily-jobs] run complete', {
     success: overallSuccess,
@@ -295,6 +253,14 @@ export async function POST(request: NextRequest) {
         success: jobs.rentSchedules.success,
         durationMs: jobs.rentSchedules.durationMs,
       },
+      cemeteryReservations: {
+        success: jobs.cemeteryReservations.success,
+        durationMs: jobs.cemeteryReservations.durationMs,
+      },
+      cemeteryOperations: {
+        success: jobs.cemeteryOperations.success,
+        durationMs: jobs.cemeteryOperations.durationMs,
+      },
       compliance: { success: jobs.compliance.success, durationMs: jobs.compliance.durationMs },
       paymentAndLeaseReminders: {
         success: jobs.paymentAndLeaseReminders.success,
@@ -309,6 +275,22 @@ export async function POST(request: NextRequest) {
         durationMs: jobs.portfolioIntelligence.durationMs,
       },
     },
+  });
+
+  await finishJobRun(serviceClient, jobRun, {
+    ok: overallSuccess,
+    summary: Object.fromEntries(
+      Object.entries(jobs).map(([name, job]) => [
+        name,
+        { success: job.success, durationMs: job.durationMs },
+      ]),
+    ),
+    error: overallSuccess
+      ? null
+      : Object.entries(jobs)
+          .filter(([, job]) => !job.success)
+          .map(([name]) => name)
+          .join(', '),
   });
 
   return NextResponse.json(

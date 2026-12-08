@@ -12,6 +12,7 @@ import {
 } from '@/lib/orgSession';
 import { ADMIN_DEMO_MODE } from '@/lib/demoMode';
 import { fetchAllPages } from '@/lib/pagedRead';
+import { visibleOrgIds } from '@/lib/activeOrg';
 
 type SearchParams = { searchParams: Promise<{ status?: string }> };
 
@@ -99,6 +100,8 @@ async function loadRentSchedule(status?: RentScheduleStatus): Promise<RentSchedu
   // Paged past PostgREST's 1000-row cap (lib/pagedRead.ts): unpaged, an org with more than 1000
   // schedules lost its NEWEST rows (this list is oldest first). id breaks due-date ties so pages
   // never overlap or skip.
+  // Explicit org scope (lib/activeOrg.ts): same rows as RLS alone, without scanning every organisation.
+  const orgs = await visibleOrgIds();
   const data = await fetchAllPages<{
     id: string;
     org_id: string;
@@ -108,7 +111,7 @@ async function loadRentSchedule(status?: RentScheduleStatus): Promise<RentSchedu
     status: string;
     generated_at: string;
   }>('rent schedule', (from, to) => {
-    let query = supabase.from('rent_schedules').select('*');
+    let query = supabase.from('rent_schedules').select('*').in('org_id', orgs);
     if (status) query = query.eq('status', status);
     return query
       .order('due_date', { ascending: true })

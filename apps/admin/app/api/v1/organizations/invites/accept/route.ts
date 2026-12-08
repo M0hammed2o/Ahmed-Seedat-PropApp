@@ -29,7 +29,6 @@ export async function POST(request: NextRequest) {
   }
 
   const limited = await rateLimitOrRespond(
-    supabase,
     `invite-accept:${user.id}`,
     RATE_LIMITS.inviteAcceptAttemptsPerMinute,
     60,

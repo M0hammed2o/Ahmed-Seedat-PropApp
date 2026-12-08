@@ -54,14 +54,20 @@ select l.id, t.id, true from public.leases l join public.units u on u.id = l.uni
 join public.organizations o on o.id = l.org_id join public.tenants t on t.org_id = o.id and t.full_name = 'B5 Tenant Two'
 where o.legal_name = 'B5 Portfolio Test Org';
 
+reset role; -- fixture: since 241 rent schedules are written only by the database, not the table API
 insert into public.rent_schedules (org_id, lease_id, due_date, amount, status)
 select o.id, l.id, '2026-09-01', 8000, 'pending'
 from public.leases l join public.units u on u.id = l.unit_id and u.unit_label = 'Unit A'
 join public.organizations o on o.id = l.org_id where o.legal_name = 'B5 Portfolio Test Org';
+set local role authenticated;
+set local "request.jwt.claim.sub" = 'b5000000-0000-0000-0000-000000000001';
+reset role; -- fixture: since 241 rent schedules are written only by the database, not the table API
 insert into public.rent_schedules (org_id, lease_id, due_date, amount, status)
 select o.id, l.id, '2026-09-01', 6000, 'pending'
 from public.leases l join public.units u on u.id = l.unit_id and u.unit_label = 'Unit B'
 join public.organizations o on o.id = l.org_id where o.legal_name = 'B5 Portfolio Test Org';
+set local role authenticated;
+set local "request.jwt.claim.sub" = 'b5000000-0000-0000-0000-000000000001';
 
 -- Only Property One's rent gets paid this month.
 select public.invoice_rent_schedule((select rs.id from public.rent_schedules rs join public.leases l on l.id = rs.lease_id join public.units u on u.id = l.unit_id where u.unit_label = 'Unit A'));

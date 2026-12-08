@@ -36,10 +36,13 @@ select l.id, t.id, true from public.leases l
 join public.units u on u.id = l.unit_id and u.unit_label = 'F5 Unit'
 join public.organizations o on o.id = l.org_id and o.legal_name = 'F5 Ledger Test Org'
 join public.tenants t on t.org_id = o.id and t.full_name = 'F5 Tenant';
+reset role; -- fixture: since 241 rent schedules are written only by the database, not the table API
 insert into public.rent_schedules (org_id, lease_id, due_date, amount, status)
 select o.id, l.id, current_date, 12500, 'pending'
 from public.leases l join public.units u on u.id = l.unit_id and u.unit_label = 'F5 Unit'
 join public.organizations o on o.id = l.org_id and o.legal_name = 'F5 Ledger Test Org';
+set local role authenticated;
+set local "request.jwt.claim.sub" = 'f5000000-0000-0000-0000-000000000001';
 
 -- === outcome 2: rent_schedule_id is null -- acknowledgement-only, unchanged legacy behaviour ===
 -- Reported by staff (the accountant) on the tenant's behalf -- matches payment_reports_insert_staff

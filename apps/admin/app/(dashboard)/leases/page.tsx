@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { getServerSupabaseClient } from '@/lib/supabase/server';
+import { visibleOrgIds } from '@/lib/activeOrg';
 import { mapLeaseRow } from '@/lib/leasing';
 import { type LeaseRow } from '@/components/tables/LeasesTable';
 import { LeasesFilterClient } from '@/components/tables/LeasesFilterClient';
@@ -74,9 +75,12 @@ export default async function LeasesPage() {
 
 async function loadLeases(): Promise<LeaseRow[]> {
   const supabase = await getServerSupabaseClient();
+  // Explicit org scope (lib/activeOrg.ts): same rows as RLS alone, without scanning every organisation.
+  const orgs = await visibleOrgIds();
   const { data, error } = await supabase
     .from('leases')
     .select('*, units(unit_label, property_id, properties(nickname))')
+    .in('org_id', orgs)
     .order('created_at', { ascending: false });
   if (error) throw new Error(`Failed to load leases: ${error.message}`);
 

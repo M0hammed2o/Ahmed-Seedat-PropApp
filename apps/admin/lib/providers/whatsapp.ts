@@ -6,10 +6,58 @@ import type {
   SendWhatsAppFreeformResult,
   SendWhatsAppTemplateInput,
   SendWhatsAppTemplateResult,
+  WhatsAppMediaDownload,
   WhatsAppProvider,
   WhatsAppStatusCallback,
   WhatsAppWebhookEventKind,
 } from '@propvault/types';
+
+/** Largest inbound media item the server will download (images and PDFs from tenants). */
+export const MAX_WHATSAPP_MEDIA_BYTES = 5 * 1024 * 1024;
+
+/**
+ * A provider send failure that says whether retrying can help (2026-11-22, outbox).
+ * permanent = the request itself is wrong (HTTP 4xx other than 408/429: bad number, template not
+ * found, outside the 24-hour window, parameter mismatch). Retrying sends the same bad request.
+ * Transient = network error, timeout, 408/429, 5xx. The outbox retries those with backoff.
+ */
+export class WhatsAppSendError extends Error {
+  constructor(
+    message: string,
+    readonly permanent: boolean,
+    readonly httpStatus: number | null = null,
+    readonly providerCode: string | null = null,
+  ) {
+    super(message);
+    this.name = 'WhatsAppSendError';
+  }
+}
+
+export function isPermanentHttpStatus(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+async function metaSendError(response: Response, label: string): Promise<WhatsAppSendError> {
+  const text = await response.text().catch(() => '');
+  let code: string | null = null;
+  try {
+    const parsed = JSON.parse(text) as { error?: { code?: number | string } };
+    if (parsed.error?.code !== undefined) code = String(parsed.error.code);
+  } catch {
+    // not JSON
+  }
+  return new WhatsAppSendError(
+    `${label} (${response.status}): ${text || response.statusText}`,
+    isPermanentHttpStatus(response.status),
+    response.status,
+    code,
+  );
+}
+
+const MOCK_PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
 
 // Mock-first WhatsAppProvider (WHATSAPP.md §5) -- no real BSP/Meta account exists
 // (external-service blocker). Deterministic, synchronous responses only -- WHATSAPP.md §5
@@ -37,12 +85,31 @@ export class MockWhatsAppProvider implements WhatsAppProvider {
     return { providerMessageId: `mock-whatsapp-freeform-${crypto.randomUUID()}` };
   }
 
+  /** Mock media: a fixed 1x1 PNG, so the download-scan-store path can be exercised without Meta.
+   * Refused in production builds, where a mock provider means WhatsApp is not configured. */
+  async downloadMedia(mediaId: string): Promise<WhatsAppMediaDownload> {
+    if (process.env.NODE_ENV === 'production') {
+      throw new WhatsAppSendError('media download needs a configured WhatsApp provider', true);
+    }
+    void mediaId;
+    return { bytes: Uint8Array.from(MOCK_PNG_BYTES), mimeType: 'image/png' };
+  }
+
   verifyWebhookSignature(_rawBody: string, _signatureHeader: string): boolean {
-    // No real webhook secret exists in mock mode -- always "verifies" so the rest of the pipeline
-    // (parseInboundEvent, resolution) can be exercised. A real provider implementation MUST
-    // perform genuine HMAC verification here (WHATSAPP.md §4) before this is ever wired to a real
-    // webhook route.
-    return true;
+    // No real webhook secret exists in mock mode, so outside production this "verifies" and the
+    // rest of the pipeline (parseInboundEvent, resolution) can be exercised locally and in tests.
+    //
+    // In a PRODUCTION build it fails closed (audit 2026-11-21, docs/WHATSAPP_AI_AUDIT.md WA-01).
+    // The mock is selected whenever any of the three WHATSAPP_* values is missing, and the webhook
+    // route is public, so returning true there let anyone POST an unsigned, forged "inbound
+    // message" or "status callback" that the dispatcher then recorded as authentic -- and, once a
+    // two-way assistant reads inbound messages, acted on as a verified tenant. Production must
+    // only ever trust Meta's real X-Hub-Signature-256.
+    return process.env.NODE_ENV !== 'production';
+  }
+
+  splitWebhookPayload(rawBody: unknown): unknown[] {
+    return [rawBody];
   }
 
   // No real BSP payload shape exists in mock mode -- a status-callback mock payload always has a
@@ -55,12 +122,25 @@ export class MockWhatsAppProvider implements WhatsAppProvider {
   }
 
   parseInboundEvent(rawBody: unknown): InboundWhatsAppEvent {
-    const payload = rawBody as { from?: string; body?: string; providerMessageId?: string };
+    // Mock dialect: { from, body, providerMessageId } plus optional { messageType, media } so media
+    // handling can be exercised in tests (2026-11-22).
+    const payload = rawBody as {
+      from?: string;
+      body?: string;
+      providerMessageId?: string;
+      messageType?: string;
+      media?: { id?: string; mimeType?: string; caption?: string };
+    };
     return {
       kind: 'message',
       from: payload.from,
       body: payload.body,
       providerMessageId: payload.providerMessageId,
+      ...(payload.media
+        ? { media: payload.media, messageType: payload.messageType ?? 'image' }
+        : payload.messageType
+          ? { messageType: payload.messageType }
+          : {}),
       rawPayload: rawBody,
     };
   }
@@ -113,7 +193,7 @@ export function getMetaWhatsAppConfig(): MetaWhatsAppConfig | null {
   };
 }
 
-const META_GRAPH_API_VERSION = 'v21.0';
+export const META_GRAPH_API_VERSION = 'v21.0';
 
 // Real Meta WhatsApp Cloud API integration (Stage 5, commercial-launch execution plan, WORKLOG.md
 // this date), direct (no BSP middleman), per Mohammed's vendor decision this date.
@@ -129,13 +209,11 @@ const META_GRAPH_API_VERSION = 'v21.0';
 // POST /api/v1/webhooks/whatsapp (whatsappDispatch.ts's processWhatsAppWebhookEvent) now calls
 // classifyWebhookEvent/parseStatusCallback/parseInboundEvent/verifyWebhookSignature for real,
 // covering signature verification and delivery-status tracking end to end. WHATSAPP.md §1.2's
-// resolution branching (0/1/2+ matches) is wired too, via resolve_whatsapp_sender() -- but that
-// RPC's only populate path, the OTP-verification flow that writes verified_phone_numbers, remains
-// undesigned (WHATSAPP.md's own "Unresolved" section), so in practice every real inbound message
-// resolves to 0 matches (UNAUTHENTICATED) today. The full conversational disambiguation round trip
-// (auto-replying, tracking whatsapp_conversation_state across a multi-message exchange) is
-// deliberately NOT built against a table that cannot yet be non-empty -- speculative scaffolding
-// for a prerequisite that doesn't exist, not a scoped-down version of a real, reachable feature.
+// resolution branching (0/1/2+ matches) is wired too, via resolve_whatsapp_sender(). Correction
+// (audit 2026-11-21): verified_phone_numbers DOES have a populate path -- migration 106's
+// confirm_phone_verification() OTP flow -- so a verified tenant's inbound message resolves today.
+// The conversational round trip (auto-replying, disambiguation) is still not built here; see
+// docs/WHATSAPP_AI_AUDIT.md for the planned two-way assistant.
 export class MetaWhatsAppProvider implements WhatsAppProvider {
   constructor(private readonly config: MetaWhatsAppConfig) {}
 
@@ -171,10 +249,7 @@ export class MetaWhatsAppProvider implements WhatsAppProvider {
     });
 
     if (!response.ok) {
-      const body = await response.text().catch(() => '');
-      throw new Error(
-        `Meta WhatsApp send failed (${response.status}): ${body || response.statusText}`,
-      );
+      throw await metaSendError(response, 'Meta WhatsApp send failed');
     }
 
     const json = (await response.json()) as { messages?: { id: string }[] };
@@ -214,10 +289,7 @@ export class MetaWhatsAppProvider implements WhatsAppProvider {
     });
 
     if (!response.ok) {
-      const body = await response.text().catch(() => '');
-      throw new Error(
-        `Meta WhatsApp freeform send failed (${response.status}): ${body || response.statusText}`,
-      );
+      throw await metaSendError(response, 'Meta WhatsApp freeform send failed');
     }
 
     const json = (await response.json()) as { messages?: { id: string }[] };
@@ -229,6 +301,41 @@ export class MetaWhatsAppProvider implements WhatsAppProvider {
     }
 
     return { providerMessageId: messageId };
+  }
+
+  /** Meta media download: GET /{media-id} returns a short-lived URL, which is fetched with the same
+   * bearer token. Size is checked before and after the download. */
+  async downloadMedia(mediaId: string): Promise<WhatsAppMediaDownload> {
+    if (!/^[0-9A-Za-z_-]{1,128}$/.test(mediaId)) {
+      throw new WhatsAppSendError('invalid media id', true);
+    }
+    const auth = { Authorization: `Bearer ${this.config.accessToken}` };
+    const meta = await fetch(`https://graph.facebook.com/${META_GRAPH_API_VERSION}/${mediaId}`, {
+      headers: auth,
+    });
+    if (!meta.ok) throw await metaSendError(meta, 'Meta media lookup failed');
+    const info = (await meta.json()) as { url?: string; mime_type?: string; file_size?: number };
+    if (!info.url || !info.mime_type) {
+      throw new WhatsAppSendError('Meta media lookup returned no url', false);
+    }
+    if (typeof info.file_size === 'number' && info.file_size > MAX_WHATSAPP_MEDIA_BYTES) {
+      throw new WhatsAppSendError('media too large', true);
+    }
+    const url = new URL(info.url);
+    // The bearer token is sent with this request, so only Meta's own media hosts are accepted.
+    if (
+      url.protocol !== 'https:' ||
+      !/(^|\.)(fbsbx\.com|facebook\.com|whatsapp\.net)$/.test(url.hostname)
+    ) {
+      throw new WhatsAppSendError('media url is not a Meta media host', true);
+    }
+    const file = await fetch(url, { headers: auth });
+    if (!file.ok) throw await metaSendError(file, 'Meta media download failed');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.byteLength > MAX_WHATSAPP_MEDIA_BYTES) {
+      throw new WhatsAppSendError('media too large', true);
+    }
+    return { bytes, mimeType: info.mime_type };
   }
 
   // WHATSAPP.md §4: X-Hub-Signature-256, HMAC-SHA256 over the raw payload, keyed by the app
@@ -256,9 +363,9 @@ export class MetaWhatsAppProvider implements WhatsAppProvider {
 
   // Meta's webhook payload nests both inbound messages and status callbacks under the identical
   // entry[].changes[].value shape, distinguished by which key is present -- this method only
-  // handles the `messages` case; parseStatusCallback below handles `statuses`. No live route calls
-  // either yet (see this file's header comment) so this is unverified against a real payload
-  // beyond matching Meta's documented schema.
+  // handles the `messages` case; parseStatusCallback below handles `statuses`. Called by
+  // processWhatsAppWebhookEvent once per item that splitWebhookPayload() produces. Verified against
+  // Meta's documented schema and Meta-shaped test payloads only -- never against a live delivery.
   parseInboundEvent(rawBody: unknown): InboundWhatsAppEvent {
     const value = extractChangeValue(rawBody);
     const message = value?.messages?.[0];
@@ -267,11 +374,26 @@ export class MetaWhatsAppProvider implements WhatsAppProvider {
         'Meta WhatsApp webhook payload has no entry[].changes[].value.messages[0] -- not an inbound message event',
       );
     }
+    const type = message.type ?? (message.text ? 'text' : undefined);
+    const mediaPart =
+      type && MEDIA_TYPES.has(type)
+        ? ((message as unknown as Record<string, unknown>)[type] as MetaMediaPart | undefined)
+        : undefined;
     return {
       kind: 'message',
       from: message.from ? `+${message.from}` : undefined,
-      body: message.text?.body,
+      body: inboundBodyText(message, type, mediaPart),
       providerMessageId: message.id,
+      messageType: type,
+      media: mediaPart
+        ? {
+            id: mediaPart.id,
+            mimeType: mediaPart.mime_type,
+            caption: mediaPart.caption,
+            filename: mediaPart.filename,
+          }
+        : undefined,
+      providerTimestamp: unixToIso(message.timestamp),
       rawPayload: rawBody,
     };
   }
@@ -284,17 +406,108 @@ export class MetaWhatsAppProvider implements WhatsAppProvider {
         'Meta WhatsApp webhook payload has no entry[].changes[].value.statuses[0] -- not a status callback event',
       );
     }
+    const error = status.errors?.[0];
     return {
       providerMessageId: status.id,
       status: status.status as WhatsAppStatusCallback['status'],
-      failureReason: status.errors?.[0]?.title,
+      failureReason: error?.title ?? error?.message,
+      failureCode: error?.code != null ? String(error.code) : undefined,
+      providerTimestamp: unixToIso(status.timestamp),
     };
+  }
+
+  // Meta batches: one POST can carry several entries, each with several changes, each with several
+  // messages and/or statuses (a sent+delivered pair, or a burst of inbound messages, routinely
+  // arrive in one delivery). Before 2026-11-21 only entry[0].changes[0]'s FIRST item was ever
+  // processed and the rest were acknowledged with 200 and lost (docs/WHATSAPP_AI_AUDIT.md WA-02).
+  // Each split payload keeps Meta's own envelope (entry/changes/value plus the value's metadata and
+  // contacts) around exactly ONE message or status, so classifyWebhookEvent and the parse methods
+  // above stay single-event and unchanged.
+  splitWebhookPayload(rawBody: unknown): unknown[] {
+    const payload = rawBody as {
+      object?: string;
+      entry?: { id?: string; changes?: { field?: string; value?: MetaWebhookChangeValue }[] }[];
+    } | null;
+    const out: unknown[] = [];
+    for (const entry of payload?.entry ?? []) {
+      for (const change of entry?.changes ?? []) {
+        const value = change?.value;
+        if (!value) continue;
+        const { messages, statuses, ...rest } = value;
+        const wrap = (inner: Partial<MetaWebhookChangeValue>) => ({
+          object: payload?.object,
+          entry: [
+            { id: entry.id, changes: [{ field: change.field, value: { ...rest, ...inner } }] },
+          ],
+        });
+        for (const m of messages ?? []) out.push(wrap({ messages: [m] }));
+        for (const st of statuses ?? []) out.push(wrap({ statuses: [st] }));
+      }
+    }
+    // Nothing recognisable (e.g. a template-status or account_update field): hand back the
+    // original once so the caller still classifies it as 'unknown' and acknowledges it.
+    return out.length > 0 ? out : [rawBody];
   }
 }
 
+const MEDIA_TYPES = new Set(['image', 'document', 'audio', 'video', 'sticker']);
+
+interface MetaMediaPart {
+  id?: string;
+  mime_type?: string;
+  caption?: string;
+  filename?: string;
+}
+
+interface MetaInboundMessage {
+  id?: string;
+  from?: string;
+  timestamp?: string;
+  type?: string;
+  text?: { body?: string };
+  button?: { text?: string; payload?: string };
+  interactive?: { button_reply?: { title?: string }; list_reply?: { title?: string } };
+}
+
+/** Human-readable body for any inbound message type, so a photo of a leak or a tapped quick-reply
+ * button is never stored as an empty message. The full original payload is kept in
+ * whatsapp_webhook_events.payload regardless. Downloading the media itself needs Meta's
+ * authenticated media endpoint and malware scanning, and is not done here. */
+function inboundBodyText(
+  message: MetaInboundMessage,
+  type: string | undefined,
+  media: MetaMediaPart | undefined,
+): string | undefined {
+  if (message.text?.body) return message.text.body;
+  if (type === 'button') return message.button?.text ?? message.button?.payload;
+  if (type === 'interactive') {
+    return message.interactive?.button_reply?.title ?? message.interactive?.list_reply?.title;
+  }
+  if (media) {
+    const label = media.filename ? `[${type}: ${media.filename}]` : `[${type}]`;
+    return media.caption ? `${label} ${media.caption}` : label;
+  }
+  if (type) return `[${type}]`;
+  return undefined;
+}
+
+/** Meta timestamps are unix seconds, sent as strings. */
+function unixToIso(ts: string | number | undefined): string | undefined {
+  if (ts == null) return undefined;
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return new Date(n * 1000).toISOString();
+}
+
 interface MetaWebhookChangeValue {
-  messages?: { id?: string; from?: string; text?: { body?: string } }[];
-  statuses?: { id: string; status: string; errors?: { title?: string }[] }[];
+  messages?: MetaInboundMessage[];
+  statuses?: {
+    id: string;
+    status: string;
+    timestamp?: string;
+    errors?: { code?: number | string; title?: string; message?: string }[];
+  }[];
+  [key: string]: unknown;
 }
 
 function extractChangeValue(rawBody: unknown): MetaWebhookChangeValue | undefined {

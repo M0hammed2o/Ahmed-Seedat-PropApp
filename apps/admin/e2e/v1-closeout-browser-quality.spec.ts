@@ -73,7 +73,9 @@ test.describe('Browser quality: responsive layout at mobile width', () => {
     expect(bodyScrollWidth).toBeLessThanOrEqual(390);
     await page.getByRole('button', { name: 'Create application' }).click();
     await page.waitForURL(/\/applications\/[0-9a-f-]{36}$/, { timeout: 30_000 });
-    await expect(page.getByText('Mobile Applicant')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: 'Mobile Applicant' })).toBeVisible({
+      timeout: 15_000,
+    });
 
     // === Add expense form: same check, and a real successful submission at this width ===
     await page.goto('/accounting/expenses/new');

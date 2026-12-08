@@ -10,7 +10,7 @@ import type {
   UsageEvent,
   UsageSnapshot,
 } from '@propvault/types';
-import { calculateOutstandingRentTotal } from './leasing';
+import { loadInvoicesWithBalances } from './invoicing';
 
 // AI-domain row mapping + context assembly (apps/admin/app/api/v1/{ai,insights} --
 // AI_ARCHITECTURE.md §1, TASKS.md M18).
@@ -442,12 +442,11 @@ export async function assembleTenantContext(
     tenantId: input.tenantId,
     orgId: input.orgId,
     generatedAt: now.toISOString(),
-    outstandingBalance: calculateOutstandingRentTotal(
-      rentScheduleRows as unknown as Array<{
-        status: 'overdue' | 'pending' | 'paid' | 'invoiced' | 'partial';
-        amount: number;
-      }>,
-    ),
+    // AI-01 (audit 2026-11-21): the balance used to be summed from rent_schedules rows, which disagreed
+    // with the tenant's own /my-payments page (manual invoices missed, part-payments counted in full).
+    // It is now the same ledger figure /my-payments shows: loadInvoicesWithBalances() through the
+    // tenant's own RLS-bound client (issued, non-voided invoices only, migration 162).
+    outstandingBalance: await tenantLedgerBalance(supabase, input.tenantId),
     recentPaymentReports: (paymentReportsResult.data ?? []).map((r) => ({
       reportId: r.id as string,
       amount: r.amount as number,
@@ -552,4 +551,13 @@ export async function checkAiUsageCap(
 
   const usedThisMonth = (events ?? []).reduce((sum, row) => sum + (row.quantity as number), 0);
   return { allowed: usedThisMonth < cap, capExceeded: usedThisMonth >= cap };
+}
+
+/** Outstanding balance exactly as /my-payments computes it (AI-01). */
+async function tenantLedgerBalance(supabase: SupabaseClient, tenantId: string): Promise<number> {
+  const invoices = await loadInvoicesWithBalances(supabase, { tenantId });
+  const cents = invoices
+    .filter((inv) => !inv.voidedAt && inv.displayStatus !== 'Draft')
+    .reduce((sum, inv) => sum + Math.round(inv.balance * 100), 0);
+  return cents / 100;
 }

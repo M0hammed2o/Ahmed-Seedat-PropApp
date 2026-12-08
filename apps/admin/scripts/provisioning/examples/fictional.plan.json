@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "provisioningKey": "fictional-harbour-holdings",
+  "organisation": {
+    "legalName": "Fictional Harbour Holdings",
+    "tradingName": null,
+    "orgType": "owner_managed",
+    "existingOrgId": null
+  },
+  "people": [
+    {
+      "key": "nomsa",
+      "fullName": "Nomsa Example",
+      "email": "nomsa@example.invalid",
+      "mailboxOwnershipConfirmed": true
+    },
+    {
+      "key": "pieter",
+      "fullName": "Pieter Example",
+      "email": "pieter@example.invalid",
+      "mailboxOwnershipConfirmed": true
+    },
+    {
+      "key": "lerato",
+      "fullName": "Lerato Example",
+      "email": "lerato@example.invalid",
+      "mailboxOwnershipConfirmed": true
+    },
+    {
+      "key": "sam",
+      "fullName": "Sam Example",
+      "email": "PENDING",
+      "mailboxOwnershipConfirmed": "PENDING",
+      "notes": "Email not known yet: this member is reported as blocked and nothing is created."
+    }
+  ],
+  "accountHolder": { "personKey": "nomsa" },
+  "members": [
+    { "personKey": "pieter", "role": "manager", "propertyAccess": { "mode": "all" } },
+    {
+      "personKey": "lerato",
+      "role": "agent",
+      "propertyAccess": {
+        "mode": "selected",
+        "properties": [{ "label": "Example Court", "propertyRole": "property_manager" }]
+      }
+    },
+    { "personKey": "sam", "role": "PENDING", "propertyAccess": "PENDING" }
+  ],
+  "utilities": { "enabled": false },
+  "subscription": { "approved": false, "approvalReference": null },
+  "activation": { "appUrl": "http://localhost:3000" },
+  "notes": ["Fictional example. Every name and address here is invented."]
+}

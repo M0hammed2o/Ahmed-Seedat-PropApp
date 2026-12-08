@@ -1,5 +1,7 @@
 import { createHash } from 'crypto';
+import { applyRouteRateLimit } from '@/lib/applyRateLimit';
 import { NextResponse, type NextRequest } from 'next/server';
+import { MAX_UPLOAD_FILE_BYTES, oversizedUploadResponse } from '@/lib/uploadLimits';
 import { ALLOWED_MIME_TYPES } from '@propvault/types';
 import { getServerSupabaseClient } from '@/lib/supabase/server';
 import { scanUpload } from '@/lib/uploadScan';
@@ -7,7 +9,7 @@ import { removeProtectedObjects, storeScannedUpload } from '@/lib/protectedStora
 
 type RouteParams = { params: Promise<{ token: string }> };
 
-const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25MB, matches every other upload route in this app
+const MAX_FILE_SIZE_BYTES = MAX_UPLOAD_FILE_BYTES; // TD-116: what Next delivers through proxy.ts
 
 /**
  * POST /api/v1/apply/:token/documents (Phase 6-7, migration 20260101000132). Public, token-scoped.
@@ -24,6 +26,8 @@ const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25MB, matches every other uploa
  */
 export async function POST(request: NextRequest, { params }: RouteParams) {
   const { token } = await params;
+  const limited = await applyRouteRateLimit(request, token);
+  if (limited) return limited;
   const supabase = await getServerSupabaseClient();
 
   const { data: appData, error: appError } = await supabase
@@ -55,6 +59,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
   let form: FormData;
   try {
+    const oversized = oversizedUploadResponse(request);
+    if (oversized) return oversized;
     form = await request.formData();
   } catch {
     return NextResponse.json(
@@ -82,7 +88,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   }
   if (file.size > MAX_FILE_SIZE_BYTES) {
     return NextResponse.json(
-      { error: { code: 'file_too_large', message: 'File must be 25MB or smaller.' } },
+      { error: { code: 'file_too_large', message: 'File must be 10 MB or smaller.' } },
       { status: 400 },
     );
   }

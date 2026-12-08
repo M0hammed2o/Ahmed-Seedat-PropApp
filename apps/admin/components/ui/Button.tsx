@@ -9,7 +9,7 @@ export type ButtonSize = 'sm' | 'md' | 'lg';
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
-    'bg-light-accent text-light-accentContrast hover:opacity-90 dark:bg-dark-accent dark:text-dark-accentContrast',
+    'bg-light-accent text-light-accentContrast hover:brightness-90 dark:bg-dark-accent dark:text-dark-accentContrast dark:hover:brightness-110',
   secondary:
     'border border-light-border text-light-textPrimary hover:bg-light-surfaceRaised dark:border-dark-border dark:text-dark-textPrimary dark:hover:bg-dark-surfaceRaised',
   destructive:

@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { getServerSupabaseClient } from '@/lib/supabase/server';
+import { visibleOrgIds } from '@/lib/activeOrg';
 import { mapUnitRow } from '@/lib/portfolio';
 import { UnitsTable, type UnitRow } from '@/components/tables/UnitsTable';
 import { UnitsFilterClient } from '@/components/units/UnitsFilterClient';
@@ -69,9 +70,12 @@ export default async function UnitsPage() {
 
 async function loadUnits(): Promise<UnitRow[]> {
   const supabase = await getServerSupabaseClient();
+  // Explicit org scope (lib/activeOrg.ts): same rows as RLS alone, without scanning every organisation.
+  const orgs = await visibleOrgIds();
   const { data, error } = await supabase
     .from('units')
     .select('*, properties(nickname)')
+    .in('org_id', orgs)
     .order('created_at', { ascending: false });
   if (error) throw new Error(`Failed to load units: ${error.message}`);
 

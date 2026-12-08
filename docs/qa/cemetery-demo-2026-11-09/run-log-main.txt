@@ -1,0 +1,5 @@
+[1/2] [chromium] › e2e/cemetery-product-demo.spec.ts:96:7 › Cemetery product demonstration (fictional data) › all eleven workflows, the public site and the holder portal, with database, audit and permission checks
+[2/2] [chromium] › e2e/cemetery-product-demo.spec.ts:964:7 › Cemetery product demonstration (fictional data) › phone and tablet layouts of the demo records do not scroll sideways
+    test-results/cemetery-product-demo-Ceme-4162d-ords-do-not-scroll-sideways-chromium/test-failed-1.png
+  1 failed
+  1 passed (24.2m)

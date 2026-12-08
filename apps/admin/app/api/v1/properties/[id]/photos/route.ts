@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import { NextResponse, type NextRequest } from 'next/server';
+import { MAX_UPLOAD_FILE_BYTES, oversizedUploadResponse } from '@/lib/uploadLimits';
 import { getServerSupabaseClient, getServiceRoleClient } from '@/lib/supabase/server';
 import { requireOrgRole, requirePropertyAccess } from '@/lib/portfolio';
 import { scanUpload } from '@/lib/uploadScan';
@@ -15,8 +16,8 @@ import { derivativeStoragePath, generatePhotoDerivatives } from '@/lib/propertyP
 
 type RouteParams = { params: Promise<{ id: string }> };
 
-const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10MB -- generous for a phone photo, well under the
-// 25MB documents-bucket limit (photos are typically much smaller than scanned PDFs).
+// 10 MB -- generous for a phone photo, and what Next delivers through proxy.ts (TD-116, lib/uploadLimits.ts).
+const MAX_FILE_SIZE_BYTES = MAX_UPLOAD_FILE_BYTES;
 const ALLOWED_PHOTO_MIME_TYPES = ['image/jpeg', 'image/png', 'image/heic', 'image/webp'];
 const SIGNED_URL_TTL_SECONDS = 300;
 
@@ -155,6 +156,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
   let form: FormData;
   try {
+    const oversized = oversizedUploadResponse(request);
+    if (oversized) return oversized;
     form = await request.formData();
   } catch {
     return NextResponse.json(
@@ -180,7 +183,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   }
   if (file.size > MAX_FILE_SIZE_BYTES) {
     return NextResponse.json(
-      { error: { code: 'file_too_large', message: 'Photo must be 10MB or smaller.' } },
+      { error: { code: 'file_too_large', message: 'Photo must be 10 MB or smaller.' } },
       { status: 400 },
     );
   }

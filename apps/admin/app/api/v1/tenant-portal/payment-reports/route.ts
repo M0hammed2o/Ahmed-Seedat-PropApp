@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
+import { MAX_UPLOAD_FILE_BYTES, oversizedUploadResponse } from '@/lib/uploadLimits';
 import { ALLOWED_MIME_TYPES } from '@propvault/types';
 import { getServerSupabaseClient, getServiceRoleClient } from '@/lib/supabase/server';
 import { resolveTenantSession } from '@/lib/tenantSession';
@@ -10,7 +11,7 @@ import { notifyOwnersOfPaymentReport, mapPaymentReportRow } from '@/lib/paymentR
 import { notifyPropertyStaff } from '@/lib/notify';
 import { safeErrorMessage } from '@/lib/safeError';
 
-const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // matches /api/v1/documents' own limit
+const MAX_FILE_SIZE_BYTES = MAX_UPLOAD_FILE_BYTES; // TD-116: matches /api/v1/documents
 
 /**
  * POST /api/v1/tenant-portal/payment-reports -- WhatsApp V1 completion pass, Phase A (WORKLOG.md
@@ -55,6 +56,8 @@ export async function POST(request: NextRequest) {
 
   let form: FormData;
   try {
+    const oversized = oversizedUploadResponse(request);
+    if (oversized) return oversized;
     form = await request.formData();
   } catch {
     return NextResponse.json(
@@ -115,7 +118,7 @@ export async function POST(request: NextRequest) {
   if (file instanceof File) {
     if (file.size > MAX_FILE_SIZE_BYTES) {
       return NextResponse.json(
-        { error: { code: 'file_too_large', message: 'File must be 25MB or smaller.' } },
+        { error: { code: 'file_too_large', message: 'File must be 10 MB or smaller.' } },
         { status: 400 },
       );
     }

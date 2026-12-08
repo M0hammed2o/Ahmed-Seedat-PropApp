@@ -81,6 +81,9 @@ interface Props {
    * only its presence, so nothing sensitive reaches the client. */
   hasProviderSubscriptionToken: boolean;
   capacitySummary: CapacitySummary;
+  /** TD-112: set while an approved offline arrangement governs billing. Card checkout, plan changes
+   * and add-ons are refused for it (server and database), so they are not offered here. */
+  offlineArrangement?: { kind: 'approved_trial' | 'offline_billing'; endsOn: string } | null;
 }
 
 interface PlanChangeQuote {
@@ -157,7 +160,9 @@ export function OrganizationBillingView({
   paymentMethod,
   hasProviderSubscriptionToken,
   capacitySummary,
+  offlineArrangement = null,
 }: Props) {
+  const offline = offlineArrangement;
   const router = useRouter();
   const [quoting, setQuoting] = useState<string | null>(null);
   const [quote, setQuote] = useState<PlanChangeQuote | null>(null);
@@ -210,7 +215,9 @@ export function OrganizationBillingView({
     ? plans.find((p) => p.id === pendingDowngrade.scheduledPlanId)
     : null;
   const canCancel =
-    subscription && (subscription.status === 'active' || subscription.status === 'overdue');
+    !offline &&
+    subscription &&
+    (subscription.status === 'active' || subscription.status === 'overdue');
   const restrictedTotal =
     capacitySummary.properties.restricted +
     capacitySummary.owners.restricted +
@@ -491,6 +498,21 @@ export function OrganizationBillingView({
         </p>
       ) : null}
 
+      {offline ? (
+        <Panel>
+          <p className="text-sm font-semibold text-light-textPrimary dark:text-dark-textPrimary">
+            Billing arranged with Proplyst
+          </p>
+          <p className="mt-1 text-xs text-light-textSecondary dark:text-dark-textSecondary">
+            {offline.kind === 'approved_trial'
+              ? 'Approved trial'
+              : 'Offline billing (invoice / EFT)'}{' '}
+            until {formatSouthAfricanDate(offline.endsOn)}. Card payment, plan changes and add-ons
+            are not available during the arrangement; contact Proplyst to renew or change it.
+          </p>
+        </Panel>
+      ) : null}
+
       <Panel>
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -508,7 +530,7 @@ export function OrganizationBillingView({
                 </span>
               ) : null}
             </div>
-            {organization.status === 'trial' && organization.trialEndsAt && mounted ? (
+            {organization.status === 'trial' && organization.trialEndsAt && mounted && !offline ? (
               <p className="mt-2 text-xs text-light-textSecondary dark:text-dark-textSecondary">
                 {daysUntil(organization.trialEndsAt) >= 0
                   ? `Trial ends in ${daysUntil(organization.trialEndsAt)} day${daysUntil(organization.trialEndsAt) === 1 ? '' : 's'}. Choose a plan below to continue without interruption.`
@@ -516,14 +538,16 @@ export function OrganizationBillingView({
               </p>
             ) : null}
             {(organization.status === 'suspended' || organization.status === 'cancelled') &&
-            currentPlan ? (
+            currentPlan &&
+            !offline ? (
               <p className="mt-2 text-xs text-light-textSecondary dark:text-dark-textSecondary">
                 Your subscription is {organization.status}. Choose a plan below to reactivate.
               </p>
             ) : null}
             {subscription?.currentPeriodEnd ? (
               <p className="mt-2 text-xs text-light-textSecondary dark:text-dark-textSecondary">
-                Renewal date: {formatSouthAfricanDate(subscription.currentPeriodEnd)}
+                {offline ? 'Arrangement ends' : 'Renewal date'}:{' '}
+                {formatSouthAfricanDate(subscription.currentPeriodEnd)}
               </p>
             ) : null}
           </div>
@@ -560,7 +584,7 @@ export function OrganizationBillingView({
               </p>
             )}
           </div>
-          {paymentMethod ? (
+          {paymentMethod && !offline ? (
             <Button
               variant="secondary"
               size="sm"
@@ -598,8 +622,8 @@ export function OrganizationBillingView({
             restricted={capacitySummary.properties.restricted}
             unitPrice={capacitySummary.properties.unitPrice}
             busy={addonBusy === 'property'}
-            onAdd={() => changeAddonCapacity('property', 'add')}
-            onRemove={() => changeAddonCapacity('property', 'remove')}
+            onAdd={offline ? undefined : () => changeAddonCapacity('property', 'add')}
+            onRemove={offline ? undefined : () => changeAddonCapacity('property', 'remove')}
           />
           <CapacityRow
             label="Owners"
@@ -609,8 +633,8 @@ export function OrganizationBillingView({
             restricted={capacitySummary.owners.restricted}
             unitPrice={capacitySummary.owners.unitPrice}
             busy={addonBusy === 'owner'}
-            onAdd={() => changeAddonCapacity('owner', 'add')}
-            onRemove={() => changeAddonCapacity('owner', 'remove')}
+            onAdd={offline ? undefined : () => changeAddonCapacity('owner', 'add')}
+            onRemove={offline ? undefined : () => changeAddonCapacity('owner', 'remove')}
           />
           <CapacityRow
             label="Staff"
@@ -723,7 +747,7 @@ export function OrganizationBillingView({
                   className="mt-3 w-full"
                   variant={isCurrent ? 'secondary' : 'primary'}
                   size="sm"
-                  disabled={isCurrent || quoting !== null}
+                  disabled={isCurrent || quoting !== null || Boolean(offline)}
                   onClick={() => requestQuote(plan.id)}
                 >
                   {isCurrent

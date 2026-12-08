@@ -9,6 +9,25 @@ export const organizationPlanUpdateSchema = z.object({
   discountPct: z.number().min(0).max(100).nullable().optional(),
 });
 
+// TD-112 (migration 244): a platform administrator records an approved offline commercial arrangement
+// (approved trial or offline billing). The database function re-validates every field and the actor.
+export const commercialArrangementApprovalSchema = z.object({
+  kind: z.enum(['approved_trial', 'offline_billing']),
+  planId: z.string().uuid('planId must be a valid UUID'),
+  endsOn: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'endsOn must be a date (YYYY-MM-DD)')
+    .refine((value) => {
+      const date = new Date(`${value}T00:00:00Z`);
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+    }, 'endsOn must be a real calendar date'),
+  approvalReference: z.string().trim().min(3, 'approvalReference is required').max(200),
+  notes: z.string().trim().max(2000).nullable().optional(),
+});
+export type CommercialArrangementApprovalInput = z.infer<
+  typeof commercialArrangementApprovalSchema
+>;
+
 // Organization-level SaaS billing (SUBSCRIPTIONS.md, apps/admin/lib/billing.ts).
 export const billingCheckoutSchema = z.object({
   planId: z.string().uuid('planId must be a valid UUID'),

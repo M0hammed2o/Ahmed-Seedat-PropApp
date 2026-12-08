@@ -1,0 +1,36 @@
+{
+  "layout_horizontal_overflow_px": {
+    "/cemetery/operations": {
+      "phone": 0,
+      "tablet": 0
+    },
+    "/cemetery/sales/7eb3b229-7170-44f7-b4d5-bc8be6334975": {
+      "phone": 0,
+      "tablet": 0
+    },
+    "/cemetery/purchasers/83f77768-6b05-4aba-bd17-c19d3d8f11a0": {
+      "phone": 0,
+      "tablet": 0
+    },
+    "/cemetery/finance/invoices/2f0656cf-4867-4d23-9a70-8a97e48e5ea6": {
+      "phone": 0,
+      "tablet": 0
+    },
+    "/cemetery/calendar": {
+      "phone": 0,
+      "tablet": 0
+    },
+    "/cemetery/website": {
+      "phone": 0,
+      "tablet": 0
+    },
+    "/c/4fd0430e2ca0660be767b3c82eca3cb700de": {
+      "phone": 0,
+      "tablet": 0
+    },
+    "/c/4fd0430e2ca0660be767b3c82eca3cb700de/portal": {
+      "phone": 0,
+      "tablet": 0
+    }
+  }
+}

@@ -13,7 +13,7 @@ import { resolveMalwareScanner } from './providers/malwareScan';
  * - No scanner in this runtime (lib/providers/malwareScan.ts resolveMalwareScanner(): in deployed
  *   production that means CLOUDMERSIVE_API_KEY is missing).
  * - File larger than the scanner can accept (Cloudmersive's plan cap -- 3.5 MB on the free tier,
- *   below Proplyst's own 25 MB limit). Never passed through unscanned.
+ *   below Proplyst's own 10 MB limit, TD-116). Never passed through unscanned.
  * - Threat found.
  * - The scan itself fails (timeout, network error, rejected API key, rate limit, provider error,
  *   malformed response), whether or not the upload is sensitive.

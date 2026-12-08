@@ -8,7 +8,8 @@ import {
   type PaymentMethodSummary,
   type CapacitySummary,
 } from '@/components/organizations/OrganizationBillingView';
-import { getServerSupabaseClient } from '@/lib/supabase/server';
+import { getServerSupabaseClient, getServiceRoleClient } from '@/lib/supabase/server';
+import { getGoverningOfflineArrangement } from '@/lib/commercialArrangements';
 import { mapOrganizationRow } from '@/lib/organizations';
 import { resolvePortalSession } from '@/lib/orgSession';
 import { ADMIN_DEMO_MODE } from '@/lib/demoMode';
@@ -324,6 +325,14 @@ export default async function OrganizationBillingPage() {
     },
   };
 
+  // TD-112: the principal's own active organisation (checked above), read with the service role
+  // because the arrangement table has no client grants. A failure shows the normal page.
+  const governing = await getGoverningOfflineArrangement(
+    getServiceRoleClient(),
+    activeOrg.orgId,
+  ).catch(() => null);
+  const offlineArrangement = governing ? { kind: governing.kind, endsOn: governing.endsOn } : null;
+
   return (
     <div className="space-y-5 animate-rise">
       <PageHeader
@@ -338,6 +347,7 @@ export default async function OrganizationBillingPage() {
         invoices={invoices}
         paymentMethod={paymentMethod}
         hasProviderSubscriptionToken={Boolean(subRow?.provider_subscription_token)}
+        offlineArrangement={offlineArrangement}
         capacitySummary={capacitySummary}
       />
     </div>

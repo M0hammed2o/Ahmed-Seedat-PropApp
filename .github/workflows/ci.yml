@@ -1,10 +1,16 @@
 name: CI
 
+# Gate for main (TD-78, fixed 2026-11-01). Until then the first step (format check) had failed for months, so lint,
+# typecheck, tests, build, secret scan and audit never ran on main; and `pnpm test` ran the admin vitest suite in a job
+# with no database, where its integration tests cannot run. Now: `verify` = static checks + production build;
+# `database-and-tests` = migrations from scratch, pgTAP and every package's tests against a local Supabase stack
+# inside the runner (no hosted database, no secrets). Nothing is skipped or allowed to fail.
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   verify:
@@ -40,12 +46,10 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Test
-        run: pnpm test
-
       - name: Build admin
         run: pnpm --filter admin build
         env:
+          NODE_OPTIONS: --max-old-space-size=6144
           # Demo mode lets the admin app build without a live Supabase project — see
           # SECURITY.md. CI only needs to confirm the build compiles, not connect to real data.
           # Both gates are required as of the 2026-07-30 demo-mode-bypass fix (R-01) — this CI
@@ -81,21 +85,31 @@ jobs:
         # non-blocking findings (both the prod high/moderate set and the dev-only critical one).
         run: pnpm audit --audit-level critical --prod
 
-  pgtap:
-    # Runs the RLS/isolation/accounting pgTAP suite under supabase/tests/ against a real local
-    # Postgres, via the same `supabase test db` command used locally (TESTING.md). Previously this
-    # only ran manually/locally — TECHNICAL_DEBT_REGISTER.md TD-05 and RISK_REGISTER.md R-02 (RLS
-    # isolation, including the organization_members recursion bug caught this way) depended on a
-    # developer remembering to run it, not on CI enforcing it. Kept as its own job (not a step in
-    # `verify`) so the two can run in parallel — `supabase start` pulls and boots a full multi-
-    # container stack, which dominates wall-clock time on its own.
+  database-and-tests:
+    # Replaces the former `pgtap` job and the database-less `Test` step of `verify`. Runs the RLS/isolation/accounting
+    # pgTAP suite (TD-05, R-02) and then every package's tests (`pnpm test` -> turbo -> vitest), whose admin suites are
+    # integration tests against this same local stack (lib/__tests__, app/api/**/__tests__). Same commands as local
+    # development (TESTING.md) and the staging pipeline's database job.
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
       - uses: supabase/setup-cli@v1
         with:
           version: 2.111.0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
       - name: Start local Supabase stack
         run: supabase start
@@ -105,6 +119,9 @@ jobs:
 
       - name: Run pgTAP suite
         run: supabase test db
+
+      - name: Unit and integration tests (all packages)
+        run: pnpm test
 
       - name: Stop local Supabase stack
         if: always()

@@ -109,7 +109,8 @@ export function OwnerForm({ mode, orgId, owner }: OwnerFormProps) {
             >
               {OWNER_TYPES.map((t) => (
                 <option key={t} value={t}>
-                  {t}
+                  {/* Same labels as the property Ownership panel (PropertyOwnersPanel). */}
+                  {t === 'individual' ? 'Individual' : t === 'company' ? 'Company' : 'Trust'}
                 </option>
               ))}
             </select>

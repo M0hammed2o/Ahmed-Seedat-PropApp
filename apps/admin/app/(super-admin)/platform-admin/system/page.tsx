@@ -6,6 +6,30 @@ import { ADMIN_DEMO_MODE } from '@/lib/demoMode';
 import { DEMO_FEATURE_FLAGS, DEMO_SYSTEM_HEALTH } from '@/lib/demo/adminMockData';
 import { describeDocumentIntelligenceStatus } from '@/lib/providers/documentIntelligence';
 import { getPayFastConfig } from '@/lib/providers/payfast';
+import { getServiceRoleClient } from '@/lib/supabase/server';
+
+interface ErrorGroup {
+  fingerprint: string;
+  source: string;
+  name: string;
+  message: string;
+  route: string | null;
+  occurrences: number;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+/** Phase 0 error tracking (migration 190): the 20 most recently seen error groups. Service role only
+ * (the table has no client policies); this page is already behind the platform-admin AAL2 gate. */
+async function loadRecentErrors(): Promise<ErrorGroup[] | null> {
+  if (ADMIN_DEMO_MODE) return [];
+  const { data, error } = await getServiceRoleClient()
+    .from('app_error_events')
+    .select('fingerprint, source, name, message, route, occurrences, first_seen_at, last_seen_at')
+    .order('last_seen_at', { ascending: false })
+    .limit(20);
+  return error ? null : ((data ?? []) as ErrorGroup[]);
+}
 
 export default async function SystemPage() {
   // Identity/AAL2 already enforced by the (super-admin) layout's own gate -- this only reads the
@@ -31,6 +55,7 @@ export default async function SystemPage() {
   // exposes their values. `detail` shows only the non-secret mode ('sandbox'/'live'), specifically
   // so an accidental sandbox-credentials-in-production misconfiguration is visible at a glance.
   const payFastConfig = getPayFastConfig();
+  const recentErrors = await loadRecentErrors();
 
   return (
     <div>
@@ -83,6 +108,57 @@ export default async function SystemPage() {
             status={ADMIN_DEMO_MODE ? DEMO_SYSTEM_HEALTH.notificationService : 'not_connected'}
           />
         </div>
+      </div>
+
+      <div className="mt-6 rounded-lg border border-light-border bg-light-surfaceRaised px-4 pb-4 dark:border-dark-border dark:bg-dark-surfaceRaised">
+        <h2 className="pt-4 text-sm font-medium text-light-textPrimary dark:text-dark-textPrimary">
+          Recent server errors
+        </h2>
+        <p className="mt-1 text-xs text-light-textMuted dark:text-dark-textMuted">
+          Grouped by cause, redacted (no tokens, e-mail addresses, numbers or record ids). Uptime:
+          GET /api/health.
+        </p>
+        {recentErrors === null ? (
+          <p className="py-3 text-sm text-light-textMuted dark:text-dark-textMuted">
+            Could not load error groups.
+          </p>
+        ) : recentErrors.length === 0 ? (
+          <p className="py-3 text-sm text-light-textMuted dark:text-dark-textMuted">
+            No server errors recorded.
+          </p>
+        ) : (
+          <div className="mt-2 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="text-light-textMuted dark:text-dark-textMuted">
+                <tr>
+                  <th className="py-2 pr-3 font-medium">Last seen (UTC)</th>
+                  <th className="py-2 pr-3 font-medium">Where</th>
+                  <th className="py-2 pr-3 font-medium">Error</th>
+                  <th className="py-2 text-right font-medium">Count</th>
+                </tr>
+              </thead>
+              <tbody className="text-light-textPrimary dark:text-dark-textPrimary">
+                {recentErrors.map((e) => (
+                  <tr
+                    key={e.fingerprint}
+                    className="border-t border-light-border align-top dark:border-dark-border"
+                  >
+                    <td className="py-2 pr-3 whitespace-nowrap">
+                      {e.last_seen_at.slice(0, 16).replace('T', ' ')}
+                    </td>
+                    <td className="py-2 pr-3">
+                      {e.source} · {e.route ?? '—'}
+                    </td>
+                    <td className="py-2 pr-3">
+                      <span className="font-medium">{e.name}</span>: {e.message}
+                    </td>
+                    <td className="py-2 text-right">{e.occurrences}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       <div className="mt-6 rounded-lg border border-light-border bg-light-surfaceRaised px-4 dark:border-dark-border dark:bg-dark-surfaceRaised">

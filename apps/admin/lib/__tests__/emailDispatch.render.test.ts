@@ -32,9 +32,31 @@ const ALL_TEMPLATE_NAMES: EmailTemplateName[] = [
   'plan_downgrade_scheduled',
   'subscription_cancelled',
   'subscription_reactivated',
+  'offline_arrangement_ended',
+  'offline_arrangement_suspended',
+  'offline_trial_ending',
 ];
 
 describe('renderEmailTemplate', () => {
+  it.each([
+    'offline_arrangement_ended',
+    'offline_arrangement_suspended',
+    'offline_trial_ending',
+  ] as const)('%s speaks to a customer who does not pay by card (TD-112)', (name) => {
+    const result = renderEmailTemplate(name, {
+      legalName: 'Example Holdings',
+      endsOn: '2027-01-31',
+      graceUntil: '2027-02-07',
+      trialEndsAt: '2027-01-31',
+    });
+    expect(result.bodyText).toContain('Example Holdings');
+    expect(result.bodyText).toMatch(/contact Proplyst/i);
+    for (const text of [result.bodyText, result.bodyHtml]) {
+      expect(text).not.toMatch(/payment method|update your card|choose a plan|didn.t go through/i);
+      expect(text).not.toContain('/organization/billing');
+    }
+  });
+
   it.each(ALL_TEMPLATE_NAMES)(
     'renders a non-empty subject, bodyText, and well-formed bodyHtml for %s with no vars',
     (name) => {

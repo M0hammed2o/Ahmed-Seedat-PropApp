@@ -65,7 +65,16 @@ test.describe.serial('demo year of operations', () => {
       .filter({ has: page.getByRole('heading', { name: 'Monthly performance' }) });
     await slowExpect(panel).toBeVisible();
     await expect(panel.locator('tbody tr')).toHaveCount(12);
-    await expect(panel.getByRole('link', { name: 'Nov 2025' })).toBeVisible();
+    // The first of the twelve rows is 11 months before the current month (server clock, UTC). This
+    // was hard-coded as 'Nov 2025' and broke when the window rolled forward on 2026-11-01.
+    const now = new Date();
+    const firstMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11, 1));
+    const firstLabel = firstMonth.toLocaleDateString('en-ZA', {
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+    await expect(panel.getByRole('link', { name: firstLabel })).toBeVisible();
     await expect(panel.getByRole('cell', { name: '12 months' })).toBeVisible();
     await shot(page, '03-reports');
     await panel.getByRole('link', { name: 'Feb 2026' }).click();

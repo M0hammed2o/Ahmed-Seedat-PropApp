@@ -2,12 +2,8 @@ import { NextResponse, type NextRequest } from 'next/server';
 import type { AssembledAssistantContext, ConversationTurn } from '@propvault/types';
 import { aiMessageCreateSchema } from '@propvault/validation';
 import { getServerSupabaseClient, getServiceRoleClient } from '@/lib/supabase/server';
-import {
-  assembleOrgContext,
-  assembleTenantContext,
-  checkAiUsageCap,
-  mapAiMessageRow,
-} from '@/lib/ai';
+import { answerManagerQuestion } from '@/lib/managerCopilot';
+import { assembleTenantContext, checkAiUsageCap, mapAiMessageRow } from '@/lib/ai';
 import { getLLMProvider } from '@/lib/providers/llm';
 import { rateLimitOrRespond } from '@/lib/rateLimit';
 import { requireOrgRole } from '@/lib/portfolio';
@@ -43,7 +39,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     );
   }
 
-  const rateLimited = await rateLimitOrRespond(supabase, `ai-message:${user.id}`, 30, 300);
+  const rateLimited = await rateLimitOrRespond(`ai-message:${user.id}`, 30, 300);
   if (rateLimited) return rateLimited;
 
   let body: unknown;
@@ -117,9 +113,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       .maybeSingle(),
   ]);
 
-  let context: AssembledAssistantContext;
+  // Staff get the manager copilot (lib/managerCopilot.ts, brief 2026-11-22): answers built from reads
+  // through this same user-bound client, plus approval-gated workflows. Tenants keep the portal
+  // assistant below. assembleOrgContext stays exported for other callers.
+  let context: AssembledAssistantContext | null = null;
   if (isOrgMember) {
-    context = await assembleOrgContext(supabase, conversation.org_id);
+    context = null;
   } else if (tenancyResult.data) {
     const tenantSession = await resolveTenantSession();
     if (!tenantSession || tenantSession.tenantId !== tenancyResult.data.id) {
@@ -159,9 +158,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     content: row.content as string,
   }));
 
-  const { error: userMessageError } = await supabase
+  const { data: userMessage, error: userMessageError } = await supabase
     .from('ai_messages')
-    .insert({ conversation_id: conversationId, role: 'user', content: parsed.data.text });
+    .insert({ conversation_id: conversationId, role: 'user', content: parsed.data.text })
+    .select('id')
+    .single();
   if (userMessageError) {
     return NextResponse.json(
       { error: { code: 'message_create_failed', message: userMessageError.message } },
@@ -169,8 +170,27 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     );
   }
 
-  const llmProvider = getLLMProvider();
-  const result = await llmProvider.converse({ context, history, userMessage: parsed.data.text });
+  let result: Awaited<ReturnType<ReturnType<typeof getLLMProvider>['converse']>>;
+  if (context === null) {
+    try {
+      const answer = await answerManagerQuestion(supabase, getServiceRoleClient(), {
+        orgId: conversation.org_id,
+        userId: user.id,
+        text: parsed.data.text,
+        requestRef: `copilot:${userMessage.id as string}`,
+      });
+      result = { replyText: answer.replyText };
+    } catch (err) {
+      console.error(
+        '[ai/messages] copilot failed',
+        err instanceof Error ? err.message : String(err),
+      );
+      result = { replyText: 'Sorry, I could not look that up just now. Please try again.' };
+    }
+  } else {
+    const llmProvider = getLLMProvider();
+    result = await llmProvider.converse({ context, history, userMessage: parsed.data.text });
+  }
 
   const { data: assistantMessage, error: assistantMessageError } = await supabase
     .from('ai_messages')

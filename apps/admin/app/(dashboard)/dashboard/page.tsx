@@ -34,6 +34,7 @@ import {
   type DashboardPropertyOption,
 } from '@/components/dashboard/DashboardFiltersBar';
 import { resolvePortalSession } from '@/lib/orgSession';
+import { visibleOrgIds } from '@/lib/activeOrg';
 import { resolveOnboardingProgress, type OnboardingProgress } from '@/lib/onboarding';
 import {
   resolvePeriodRange,
@@ -50,13 +51,15 @@ import {
 } from '@/lib/rentCollection';
 import { southAfricanDateOf, southAfricanNow, southAfricanToday } from '@/lib/southAfricanTime';
 import {
-  loadPortfolioFinancialOverview,
-  loadPropertyFinancialOverview,
+  loadScopedFinancialOverview,
+  ownershipAttributionFor,
+  type ConsolidatedFinancialOverview,
 } from '@/lib/financialOverview';
 import { FinancialOverviewSection } from '@/components/dashboard/FinancialOverviewSection';
 import { CemeteryDashboardSection } from '@/components/cemetery/CemeteryDashboardSection';
 import { getCemeteryContext } from '@/lib/cemetery/access';
 import type { OwnerFinancialSummary } from '@propvault/types';
+import { inScope, parseScopeSelection, resolveScope, type ScopeOwner } from '@/lib/portfolioScope';
 
 // Owner Dashboard, rebuilt against reference/lovable-ui-reference's routes/index.tsx literal
 // structure (2026-08-04 Lovable-adoption batch, UI_INTEGRATION_PLAN.md) -- same KPI set, same
@@ -119,10 +122,20 @@ interface DashboardData {
    *  independent of the rent KPIs above which stay period-flexible (ytd/custom included). */
   financialOverview: OwnerFinancialSummary | null;
   financialOverviewMonthLabel: string;
+  /** TD-101: how the overview was consolidated for the scope -- scope note, ownership-attributed
+   *  figures, budget availability, and the reason when it is deliberately not shown. */
+  financialOverviewContext: Omit<ConsolidatedFinancialOverview, 'summary'>;
   propertyOptions: DashboardPropertyOption[];
   selectedPropertyId: string;
   selectedPeriod: DashboardPeriod;
   openMaintenanceCount: number;
+  /** TD-102: occupied units (in scope) with at least one maintenance ticket that is not completed. */
+  occupiedWithOpenMaintenance: number;
+  /** TD-101 ownership scope. */
+  ownerOptions: Array<{ id: string; name: string; ownerType: string }>;
+  selectedOwner: string;
+  scopeLabel: string | null;
+  sharedInScope: number;
   expiringLeasesCount: number;
   revenueSeries: { month: string; billed: number; collected: number; expenses: number }[];
   collectionsMix: { name: string; value: number; tone: string }[];
@@ -198,10 +211,22 @@ const DEMO_DATA: DashboardData = {
     ],
     utilityAnomalyAlerts: [],
   },
+  financialOverviewContext: {
+    budgetUnavailable: false,
+    propertyCount: 4,
+    attribution: null,
+    unavailableReason: null,
+    scopeNote: null,
+  },
   propertyOptions: [{ id: 'demo-property-1', nickname: 'Sea Point Apartment' }],
   selectedPropertyId: '',
   selectedPeriod: 'this_month',
   openMaintenanceCount: 3,
+  occupiedWithOpenMaintenance: 0,
+  ownerOptions: [],
+  selectedOwner: '',
+  scopeLabel: null,
+  sharedInScope: 0,
   expiringLeasesCount: 2,
   revenueSeries: [
     { month: 'Dec', billed: 82000, collected: 78000, expenses: 12400 },
@@ -287,7 +312,13 @@ function greeting(): string {
 }
 
 type SearchParams = {
-  searchParams: Promise<{ propertyId?: string; period?: string; from?: string; to?: string }>;
+  searchParams: Promise<{
+    propertyId?: string;
+    owner?: string;
+    period?: string;
+    from?: string;
+    to?: string;
+  }>;
 };
 
 const KNOWN_PERIODS: readonly DashboardPeriod[] = [
@@ -299,13 +330,19 @@ const KNOWN_PERIODS: readonly DashboardPeriod[] = [
 ];
 
 export default async function DashboardPage({ searchParams }: SearchParams) {
-  const { propertyId, period, from, to } = await searchParams;
+  const { propertyId, owner, period, from, to } = await searchParams;
   const resolvedPeriod: DashboardPeriod = (KNOWN_PERIODS as readonly string[]).includes(
     period ?? '',
   )
     ? (period as DashboardPeriod)
     : 'this_month';
-  const filters = { propertyId: propertyId || undefined, period: resolvedPeriod, from, to };
+  const filters = {
+    propertyId: propertyId || undefined,
+    owner: owner || undefined,
+    period: resolvedPeriod,
+    from,
+    to,
+  };
 
   const data = ADMIN_DEMO_MODE ? DEMO_DATA : await loadData(filters);
   // Cemetery Management (migration 184): only organisations with the module on (and accountant+
@@ -550,11 +587,24 @@ export default async function DashboardPage({ searchParams }: SearchParams) {
       {!ADMIN_DEMO_MODE ? (
         <DashboardFiltersBar
           properties={data.propertyOptions}
+          owners={data.ownerOptions}
+          selectedOwner={data.selectedOwner}
           selectedPropertyId={data.selectedPropertyId}
           selectedPeriod={data.selectedPeriod}
           selectedFrom={from}
           selectedTo={to}
         />
+      ) : null}
+
+      {data.scopeLabel ? (
+        <p className="text-[12px] text-muted-foreground" data-testid="dashboard-scope-note">
+          Showing {data.scopeLabel}
+          {data.sharedInScope > 0
+            ? ` — ${data.sharedInScope} shared ${data.sharedInScope === 1 ? 'property is' : 'properties are'} counted in full; each owner's share is on the Group overview.`
+            : '.'}{' '}
+          Figures are current Proplyst records only; imported schedules stay on the Group overview
+          as historical, unverified figures.
+        </p>
       ) : null}
 
       {data.orgId && data.onboardingProgress && !data.onboardingProgress.allDone ? (
@@ -587,6 +637,10 @@ export default async function DashboardPage({ searchParams }: SearchParams) {
         monthLabel={data.financialOverviewMonthLabel}
         periodLabel={data.periodLabel}
         manageBudgetHref={budgetHref}
+        unavailableReason={data.financialOverviewContext.unavailableReason ?? undefined}
+        scopeNote={data.financialOverviewContext.scopeNote}
+        attribution={data.financialOverviewContext.attribution}
+        budgetUnavailable={data.financialOverviewContext.budgetUnavailable}
         manageUtilitiesHref={
           data.selectedPropertyId
             ? `/properties/${data.selectedPropertyId}?tab=Finances`
@@ -625,13 +679,13 @@ export default async function DashboardPage({ searchParams }: SearchParams) {
         ))}
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <Panel
           className="xl:col-span-2"
           title="Income vs collections"
           description="Thousands (ZAR) · last 12 months"
           actions={
-            <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
               <span className="flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full bg-[color:var(--chart-1)]" /> Billed
               </span>
@@ -669,7 +723,7 @@ export default async function DashboardPage({ searchParams }: SearchParams) {
               position/size with a true point-in-time meter instead of a fabricated series. */}
           <Panel
             title="Occupancy"
-            description="Current portfolio-wide (no historical trend data yet)"
+            description={`Current, ${data.scopeLabel ?? 'portfolio-wide'}, archived units excluded (no historical trend data yet)`}
             bodyClassName="p-4"
           >
             <div className="flex items-center justify-between text-[13px]">
@@ -683,11 +737,18 @@ export default async function DashboardPage({ searchParams }: SearchParams) {
             <div className="mt-2">
               <Meter value={data.occupancyPct ?? 0} tone="success" />
             </div>
+            {data.occupiedWithOpenMaintenance > 0 ? (
+              <p className="mt-2 text-[12px] text-muted-foreground">
+                {data.occupiedWithOpenMaintenance} occupied{' '}
+                {data.occupiedWithOpenMaintenance === 1 ? 'unit has' : 'units have'} open
+                maintenance
+              </p>
+            ) : null}
           </Panel>
         </div>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         {/* Lovable's "Portfolio map" plots properties by hardcoded x/y percentages. Real Mapbox
             map (2026-08-04, Mohammed's explicit choice) when a property has a real geocoded
             coordinate; the property-list fallback below covers properties that don't yet
@@ -752,7 +813,7 @@ export default async function DashboardPage({ searchParams }: SearchParams) {
         </Panel>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <Panel
           className="xl:col-span-2"
           title="Recent payments"
@@ -883,6 +944,7 @@ function currency(n: number, compact = false): string {
 
 async function loadData(filters: {
   propertyId?: string;
+  owner?: string;
   period: DashboardPeriod;
   from?: string;
   to?: string;
@@ -923,6 +985,11 @@ async function loadData(filters: {
         ).data
       : null;
 
+  // Every read below is scoped to the caller's visible organisations explicitly (lib/activeOrg.ts):
+  // relying on RLS alone made Postgres evaluate the per-row policy for every row of the table across
+  // ALL organisations (rent_schedules: 2.6 s for 0 visible rows locally; the page hit the 8 s
+  // statement timeout under load). Results are unchanged -- RLS still applies.
+  const orgs = await visibleOrgIds();
   const [
     propertiesResult,
     unitsResult,
@@ -934,13 +1001,21 @@ async function loadData(filters: {
     leasesResult,
     insightResult,
     profileResult,
+    ownersResult,
+    propertyOwnersResult,
   ] = await Promise.all([
     supabase
       .from('properties')
       .select('id, nickname, status, estimated_value, latitude, longitude')
+      .in('org_id', orgs)
       .eq('status', 'active'),
     fetchAllPagesResult<{ id: string; property_id: string; status: string }>('units', (from, to) =>
-      supabase.from('units').select('id, property_id, status').order('id').range(from, to),
+      supabase
+        .from('units')
+        .select('id, property_id, status')
+        .in('org_id', orgs)
+        .order('id')
+        .range(from, to),
     ),
     // Paged: an org passes PostgREST's 1000-row cap after ~85 leases x 12 months, and the rows cut
     // off were the newest months (lib/pagedRead.ts).
@@ -954,6 +1029,7 @@ async function loadData(filters: {
       supabase
         .from('rent_schedules')
         .select('id, lease_id, due_date, amount, status')
+        .in('org_id', orgs)
         .order('id', { ascending: true })
         .range(from, to),
     ),
@@ -966,7 +1042,10 @@ async function loadData(filters: {
       status: string;
       property_id: string | null;
     }>('expenses', (from, to) => {
-      let q = supabase.from('expenses').select('id, created_at, amount, status, property_id');
+      let q = supabase
+        .from('expenses')
+        .select('id, created_at, amount, status, property_id')
+        .in('org_id', orgs);
       if (filters.propertyId) q = q.eq('property_id', filters.propertyId);
       return q.order('id', { ascending: true }).range(from, to);
     }),
@@ -977,16 +1056,22 @@ async function loadData(filters: {
       let q = supabase
         .from('payment_reports')
         .select('amount, payment_date, property_id')
+        .in('org_id', orgs)
         .eq('status', 'reported')
         .gte('payment_date', periodRange.startIso)
         .lte('payment_date', periodRange.endIso);
       if (filters.propertyId) q = q.eq('property_id', filters.propertyId);
       return q;
     })(),
-    supabase.from('maintenance_tickets').select('id, status').neq('status', 'completed'),
+    supabase
+      .from('maintenance_tickets')
+      .select('id, status, property_id, unit_id')
+      .in('org_id', orgs)
+      .neq('status', 'completed'),
     supabase
       .from('audit_events')
       .select('id, action, entity_type, created_at')
+      .in('org_id', orgs)
       .order('created_at', { ascending: false })
       .limit(8),
     fetchAllPagesResult<{
@@ -999,6 +1084,7 @@ async function loadData(filters: {
       supabase
         .from('leases')
         .select('id, unit_id, rent_amount, status, end_date')
+        .in('org_id', orgs)
         .order('id')
         .range(from, to),
     ),
@@ -1009,6 +1095,7 @@ async function loadData(filters: {
     supabase
       .from('portfolio_insights')
       .select('id, message, severity, insight_type, generated_at, data_source')
+      .in('org_id', orgs)
       .is('dismissed_at', null)
       .order('severity', { ascending: false })
       .order('generated_at', { ascending: false })
@@ -1020,6 +1107,12 @@ async function loadData(filters: {
       if (!user) return { data: null };
       return supabase.from('profiles').select('display_name').eq('id', user.id).maybeSingle();
     })(),
+    // TD-101: ownership entities and shares, for the ownership scope filter.
+    supabase.from('owners').select('id, name, owner_type').in('org_id', orgs).order('name'),
+    supabase
+      .from('property_owners')
+      .select('property_id, owner_id, ownership_pct, properties!inner(org_id)')
+      .in('properties.org_id', orgs),
   ]);
   if (propertiesResult.error)
     throw new Error(`Failed to load properties: ${propertiesResult.error.message}`);
@@ -1034,11 +1127,41 @@ async function loadData(filters: {
     throw new Error(`Failed to load maintenance: ${maintenanceResult.error.message}`);
   if (leasesResult.error) throw new Error(`Failed to load leases: ${leasesResult.error.message}`);
 
-  const properties = propertiesResult.data ?? [];
-  const units = unitsResult.data ?? [];
+  const allProperties = propertiesResult.data ?? [];
+  const allUnits = unitsResult.data ?? [];
+  // TD-101: one ownership/property scope for every figure on this page (lib/portfolioScope.ts).
+  const scopeOwners: ScopeOwner[] = (ownersResult.data ?? []).map((o) => ({
+    id: o.id as string,
+    name: o.name as string,
+    ownerType: o.owner_type as ScopeOwner['ownerType'],
+  }));
+  const visiblePropertyIds = new Set(allProperties.map((p) => p.id));
+  const visibleOwnerIds = new Set(
+    (propertyOwnersResult.data ?? [])
+      .filter((r) => visiblePropertyIds.has(r.property_id as string))
+      .map((r) => r.owner_id as string),
+  );
+  const scope = resolveScope({
+    selection: parseScopeSelection({ owner: filters.owner, propertyId: filters.propertyId }),
+    propertyIds: allProperties.map((p) => p.id),
+    owners: scopeOwners.filter((o) => visibleOwnerIds.has(o.id)),
+    ownerships: (propertyOwnersResult.data ?? []).map((r) => ({
+      propertyId: r.property_id as string,
+      ownerId: r.owner_id as string,
+    })),
+  });
+  const properties = allProperties.filter((p) => inScope(scope, p.id));
+  // Occupancy counts rentable units only: archived units are excluded (TD-101 fix) and the scope
+  // applies (the property filter used to be ignored here).
+  const units = allUnits.filter((u) => u.status !== 'archived' && inScope(scope, u.property_id));
   const occupiedUnits = units.filter((u) => u.status === 'occupied').length;
   const vacantUnits = units.filter((u) => u.status === 'vacant').length;
   const occupancyPct = units.length > 0 ? Math.round((occupiedUnits / units.length) * 100) : null;
+  const openTickets = (maintenanceResult.data ?? []).filter((t) => inScope(scope, t.property_id));
+  const unitsWithOpenTickets = new Set(openTickets.map((t) => t.unit_id).filter(Boolean));
+  const occupiedWithOpenMaintenance = units.filter(
+    (u) => u.status === 'occupied' && unitsWithOpenTickets.has(u.id),
+  ).length;
 
   const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   const thisMonthKey = monthKey(now);
@@ -1046,13 +1169,15 @@ async function loadData(filters: {
 
   const rentSchedules = rentSchedulesResult.data ?? [];
   // created_at is a timestamptz: bucket by its South African date, not the UTC one.
-  const expenses = (expensesResult.data ?? []).map((e) => ({
-    ...e,
-    created_at: southAfricanDateOf(e.created_at),
-  }));
+  const expenses = (expensesResult.data ?? [])
+    .filter((e) => inScope(scope, e.property_id))
+    .map((e) => ({
+      ...e,
+      created_at: southAfricanDateOf(e.created_at),
+    }));
   const leases = leasesResult.data ?? [];
   const activeLeases = leases.filter((l) => l.status === 'active');
-  const unitPropertyById = new Map(units.map((u) => [u.id, u.property_id]));
+  const unitPropertyById = new Map(allUnits.map((u) => [u.id, u.property_id]));
   const leaseByUnit = new Map(activeLeases.map((l) => [l.unit_id, l]));
 
   // rent_schedules has no property_id column (only lease_id) -- the property filter is applied
@@ -1061,15 +1186,17 @@ async function loadData(filters: {
   // trend chart, the collections-mix donut) is derived from scopedRentSchedules, never the raw
   // rentSchedules array, once a property is selected.
   const leasePropertyById = new Map(leases.map((l) => [l.id, unitPropertyById.get(l.unit_id)]));
-  const scopedRentSchedules = filters.propertyId
-    ? rentSchedules.filter((r) => leasePropertyById.get(r.lease_id) === filters.propertyId)
-    : rentSchedules;
+  const scopedRentSchedules =
+    scope.propertyIds === null
+      ? rentSchedules
+      : rentSchedules.filter((r) => inScope(scope, leasePropertyById.get(r.lease_id)));
 
   // Payments received against each schedule (part-payments included), for every month the KPIs and
   // the 12-month chart show plus any older schedule still unpaid (lib/rentCollection.ts).
   const chartStart = new Date(now.getFullYear(), now.getMonth() - 11, 1);
   const chartStartIso = `${chartStart.getFullYear()}-${String(chartStart.getMonth() + 1).padStart(2, '0')}-01`;
   const paidByLeasePeriod = await loadPaidCentsByLeasePeriod(supabase, {
+    orgIds: orgs,
     fromPeriod: earliestPeriodNeeded(
       scopedRentSchedules,
       periodRange.startIso < chartStartIso ? periodRange.startIso : chartStartIso,
@@ -1100,7 +1227,7 @@ async function loadData(filters: {
   // the exact default view (period=this_month, no property filter) -- the one case with a
   // well-defined "vs last month" comparable; any other period or property selection shows no
   // arrow rather than a misleading one (same honesty rule pctDelta's own zero-base case follows).
-  const showDelta = filters.period === 'this_month' && !filters.propertyId;
+  const showDelta = filters.period === 'this_month' && scope.propertyIds === null;
   const rentSchedulesInPeriod = scopedRentSchedules.filter(
     (r) => r.due_date >= periodRange.startIso && r.due_date <= periodRange.endIso,
   );
@@ -1112,10 +1239,9 @@ async function loadData(filters: {
       e.created_at.slice(0, 10) >= periodRange.startIso &&
       e.created_at.slice(0, 10) <= periodRange.endIso,
   );
-  const paymentsAwaitingConfirmationTotal = (paymentReportsResult.data ?? []).reduce(
-    (sum, r) => sum + Number(r.amount),
-    0,
-  );
+  const paymentsAwaitingConfirmationTotal = (paymentReportsResult.data ?? [])
+    .filter((r) => inScope(scope, r.property_id))
+    .reduce((sum, r) => sum + Number(r.amount), 0);
 
   const kpis = computeDashboardKpis({
     rentSchedulesInPeriod: rentSchedulesInPeriod.map((r) => ({
@@ -1228,15 +1354,32 @@ async function loadData(filters: {
       longitude: Number(p.longitude),
     }));
 
-  const recentPayments = await loadRecentPayments(supabase, unitPropertyById, properties);
+  const recentPayments = await loadRecentPayments(supabase, unitPropertyById, properties, scope);
 
   const { month: summaryMonth, monthLabel: financialOverviewMonthLabel } =
     resolveSummaryMonth(periodRange);
-  const financialOverview = filters.propertyId
-    ? await loadPropertyFinancialOverview(supabase, filters.propertyId, summaryMonth)
-    : activeOrgId
-      ? await loadPortfolioFinancialOverview(supabase, activeOrgId, summaryMonth)
-      : null;
+  // TD-101: one consolidated month overview for whatever the scope is -- the whole portfolio (the
+  // organisation RPC per active membership), or the per-property RPCs summed for exactly the
+  // properties in scope, plus the selected owner's attributed share (lib/financialOverview.ts).
+  const { summary: financialOverview, ...financialOverviewContext } =
+    await loadScopedFinancialOverview(supabase, {
+      month: summaryMonth,
+      propertyIds: scope.propertyIds,
+      portfolioOrgIds: (session?.organizations ?? [])
+        .filter((m) => m.status === 'active' && m.orgStatus !== 'archived')
+        .map((m) => m.orgId),
+      attribution: ownershipAttributionFor({
+        appliedOwner: scope.appliedOwner,
+        propertyIds: scope.propertyIds,
+        owners: scopeOwners.filter((o) => visibleOwnerIds.has(o.id)),
+        ownerships: (propertyOwnersResult.data ?? []).map((r) => ({
+          propertyId: r.property_id as string,
+          ownerId: r.owner_id as string,
+          pct: r.ownership_pct as number | string | null,
+        })),
+      }),
+      scopeLabel: scope.label,
+    });
 
   return {
     totalProperties: properties.length,
@@ -1263,13 +1406,21 @@ async function loadData(filters: {
     periodLabel: periodRange.label,
     financialOverview,
     financialOverviewMonthLabel,
-    propertyOptions: properties.map((p) => ({ id: p.id, nickname: p.nickname })),
+    financialOverviewContext,
+    propertyOptions: allProperties.map((p) => ({ id: p.id, nickname: p.nickname })),
     selectedPropertyId: filters.propertyId ?? '',
     selectedPeriod: filters.period,
-    openMaintenanceCount: maintenanceResult.data?.length ?? 0,
+    openMaintenanceCount: openTickets.length,
+    occupiedWithOpenMaintenance,
+    // Only entities with a share in a property this member can see (owners are org-wide by RLS).
+    ownerOptions: scopeOwners.filter((o) => visibleOwnerIds.has(o.id)),
+    selectedOwner: scope.appliedOwner,
+    scopeLabel: scope.label,
+    sharedInScope: scope.sharedInScope,
     expiringLeasesCount: leases.filter(
       (l) =>
         l.status === 'active' &&
+        inScope(scope, unitPropertyById.get(l.unit_id)) &&
         l.end_date !== null &&
         l.end_date >= todayIso &&
         l.end_date <= in45Days,
@@ -1280,19 +1431,25 @@ async function loadData(filters: {
     topProperties,
     mappableProperties,
     recentPayments,
-    insights: (insightResult.data ?? []).map((row) => {
-      const dataSource = row.data_source as {
-        triggering_records?: { property_id?: string }[];
-      } | null;
-      return {
-        id: row.id as string,
-        message: row.message as string,
-        severity: row.severity as DashboardInsight['severity'],
-        insightType: row.insight_type as string,
-        generatedAt: row.generated_at as string,
-        propertyId: dataSource?.triggering_records?.[0]?.property_id ?? null,
-      };
-    }),
+    insights: (insightResult.data ?? [])
+      .filter((row) => {
+        if (scope.propertyIds === null) return true;
+        const src = row.data_source as { triggering_records?: { property_id?: string }[] } | null;
+        return inScope(scope, src?.triggering_records?.[0]?.property_id ?? null);
+      })
+      .map((row) => {
+        const dataSource = row.data_source as {
+          triggering_records?: { property_id?: string }[];
+        } | null;
+        return {
+          id: row.id as string,
+          message: row.message as string,
+          severity: row.severity as DashboardInsight['severity'],
+          insightType: row.insight_type as string,
+          generatedAt: row.generated_at as string,
+          propertyId: dataSource?.triggering_records?.[0]?.property_id ?? null,
+        };
+      }),
     displayFirstName: profileResult.data?.display_name?.split(' ')[0] || undefined,
     orgId: activeOrgId,
     orgName: orgName?.trading_name || orgName?.legal_name || undefined,
@@ -1305,6 +1462,7 @@ async function loadRecentPayments(
   supabase: Awaited<ReturnType<typeof getServerSupabaseClient>>,
   unitPropertyById: Map<string, string>,
   properties: { id: string; nickname: string }[],
+  scope: Parameters<typeof inScope>[0],
 ): Promise<RecentPayment[]> {
   const { data: transactions, error } = await supabase
     .from('bank_transactions')
@@ -1343,6 +1501,11 @@ async function loadRecentPayments(
 
   return transactions
     .filter((t) => t.matched_rent_schedule_id)
+    .filter((t) => {
+      const leaseId = leaseIdBySchedule.get(t.matched_rent_schedule_id!);
+      const unitId = leaseId ? unitByLease.get(leaseId) : undefined;
+      return inScope(scope, unitId ? unitPropertyById.get(unitId) : null);
+    })
     .map((t) => {
       const leaseId = leaseIdBySchedule.get(t.matched_rent_schedule_id!);
       const unitId = leaseId ? unitByLease.get(leaseId) : undefined;

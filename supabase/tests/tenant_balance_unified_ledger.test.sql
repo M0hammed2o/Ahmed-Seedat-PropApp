@@ -41,10 +41,13 @@ insert into public.bank_accounts (org_id, account_class, bank_name)
 select id, 'business', 'TB Bank' from public.organizations where legal_name = 'Tenant Balance Test Org';
 
 -- The rent invoice (R20,000) and the manual invoice (R2,000).
+reset role; -- fixture: since 241 rent schedules are written only by the database, not the table API
 insert into public.rent_schedules (org_id, lease_id, due_date, amount, status)
 select o.id, l.id, current_date, 20000, 'pending'
 from public.leases l join public.units u on u.id = l.unit_id and u.unit_label = 'TB Unit'
 join public.organizations o on o.id = l.org_id and o.legal_name = 'Tenant Balance Test Org';
+set local role authenticated;
+set local "request.jwt.claim.sub" = 'e6000000-0000-0000-0000-000000000001';
 select public.invoice_rent_schedule(
   (select rs.id from public.rent_schedules rs join public.leases l on l.id = rs.lease_id join public.units u on u.id = l.unit_id where u.unit_label = 'TB Unit')
 );

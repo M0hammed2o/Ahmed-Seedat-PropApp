@@ -49,6 +49,11 @@ export interface NotifyPropertyStaffInput {
   /** Which org role tier should receive this. Default 'agent' -- matches this pass's producers
    * (maintenance/payment/rent/lease events are all agent+ concerns, never viewer-only staff). */
   minRole?: OrgMemberRole;
+  /** Skip any recipient who already has a notification of this type for this related entity.
+   * For retried scheduled jobs (audit 2026-11-21, WA-07): a reminder whose WhatsApp send failed
+   * is retried on the next daily run, and staff must not be re-notified each time. Requires
+   * relatedEntityType and relatedEntityId. */
+  onceOnly?: boolean;
 }
 
 export interface NotifyUserInput {
@@ -102,8 +107,22 @@ export async function notifyPropertyStaff(
     }
 
     // Dedup defensively -- one notification row per real recipient, never more.
-    const uniqueRecipientIds = Array.from(new Set(recipientIds));
+    let uniqueRecipientIds = Array.from(new Set(recipientIds));
     if (uniqueRecipientIds.length === 0) return;
+
+    if (input.onceOnly && input.relatedEntityType && input.relatedEntityId) {
+      const { data: prior, error: priorError } = await serviceClient
+        .from('notifications')
+        .select('user_id')
+        .eq('type', input.type)
+        .eq('related_entity_type', input.relatedEntityType)
+        .eq('related_entity_id', input.relatedEntityId)
+        .in('user_id', uniqueRecipientIds);
+      if (priorError) throw priorError;
+      const already = new Set(((prior ?? []) as Array<{ user_id: string }>).map((r) => r.user_id));
+      uniqueRecipientIds = uniqueRecipientIds.filter((id) => !already.has(id));
+      if (uniqueRecipientIds.length === 0) return;
+    }
 
     const rows = uniqueRecipientIds.map((userId) => ({
       user_id: userId,

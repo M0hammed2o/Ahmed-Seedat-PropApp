@@ -1,0 +1,21 @@
+org_id (fictional demo org) = 1ba07c3b-653a-4f58-a176-fc901504223e
+sites=10
+import_batches=graves:4:committed, holders:1:committed, sales:1:committed
+sales=2
+invoices=CI-000001 quote invoice 12000.00; CI-000002 quote invoice 3300.00; CI-000003 maintenance invoice 300.00; CN-000001 credit credit_note 3300.00
+invoice_outstanding=CI-000001:0.00, CI-000002:0.00, CI-000003:300.00, CN-000001:0
+ledger_payments=CR-000001 12000.00 bank_statement_line
+bank_lines=matched
+documents=death_certificate verified uploader_differs_from_verifier=true
+rights_documents=RD-000001 provisional issued; RD-000002 final issued
+bookings=BK-000016 cancelled source=web
+tasks=grave_opening:cancelled, preparation:cancelled, closing:cancelled
+maintenance_invoices=1
+messages=inbound/customer/received/-, outbound/staff/sent/mock, outbound/assistant/sent/mock, outbound/staff/blocked/-, inbound/customer/received/-, inbound/customer/received/-, outbound/staff/sent/mock, outbound/assistant/sent/mock
+conversation_state=handover
+site_gps=A-002 survey
+enquiries=ENQ-000001 enquiry hosted_form new
+portal_sessions=1 (revoked 1)
+mock_payments=TEST-C43E43F1F2B0 300.00 mock_succeeded is_mock=true
+audit_events_by_entity=cemeteries:2, cemetery_bank_imports:2, cemetery_bank_transactions:2, cemetery_billing_runs:2, cemetery_burial_bookings:5, cemetery_consents:1, cemetery_conversations:7, cemetery_document_templates:4, cemetery_documents:2, cemetery_import_batches:3, cemetery_invoices:4, cemetery_ledger_payments:1, cemetery_maintenance_plans:1, cemetery_messaging_settings:1, cemetery_operating_hours:7, cemetery_package_items:2, cemetery_packages:1, cemetery_payment_allocations:1, cemetery_payments:1, cemetery_portal_mock_payments:1, cemetery_portal_sessions:2, cemetery_price_books:2, cemetery_price_items:3, cemetery_pricing_settings:1, cemetery_public_enquiries:1, cemetery_public_settings:1, cemetery_purchasers:2, cemetery_rights_documents:2, cemetery_rights_rules:1, cemetery_sales:2, cemetery_schedule_settings:1, cemetery_sites:3, cemetery_tasks:9
+audit_rows_containing_holder_phone_or_email=0

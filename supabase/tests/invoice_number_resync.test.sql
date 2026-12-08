@@ -31,10 +31,17 @@ select is(
   (select count(distinct invoice_number)::int from public.invoices where org_id = 'ab185000-0000-0000-0000-000000000001'),
   3, 'all three invoice numbers are distinct'
 );
+-- Scoped to this test's rows (2026-11-23). The previous form compared the sequence with the trailing digits of EVERY
+-- invoice in the database. That is not an invariant anything maintains: 185's one-time setval established it, and
+-- afterwards any row inserted with an explicit number (other test suites use e.g. INV-ORGB-<epoch ms>) can exceed the
+-- sequence by design -- set_invoice_number() copes by skipping taken numbers (checks 1-2). On a reused database the
+-- old check therefore failed for data this test did not create. What this scenario must prove is unchanged: after
+-- numbering past copied rows, the sequence is beyond every number the copied rows took.
 select ok(
   (select last_value from public.invoice_number_seq) >=
-  (select max((regexp_match(invoice_number, '(\d+)$'))[1]::bigint) from public.invoices),
-  'the sequence is at or beyond the highest invoice number in use'
+  (select max((regexp_match(invoice_number, '(\d+)$'))[1]::bigint) from public.invoices
+    where org_id = 'ab185000-0000-0000-0000-000000000001'),
+  'the sequence is beyond the copied numbers and the number it generated'
 );
 
 select * from finish();

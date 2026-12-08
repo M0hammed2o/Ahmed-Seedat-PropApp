@@ -6,6 +6,7 @@ import {
   processBillingWebhookEvent,
   cancelOrgSubscription,
   refundSubscriptionPayment,
+  BillingEventInProgressError,
 } from '../billing';
 
 // Real integration test against the local Supabase instance (same pattern as
@@ -248,6 +249,280 @@ describeIfSupabase('billing service (real local Supabase integration)', () => {
       .select('id', { count: 'exact', head: true })
       .eq('provider_event_id', `evt-replay-${orgId}`);
     expect(count).toBe(1);
+  });
+
+  // ---- TD-80 (migration 188): a failed processing attempt must be reprocessed by the gateway's
+  // retry, never answered "already processed" (which lost the payment before 188). The outage is
+  // simulated at the dependency (one database write returns an error, exactly as supabase-js
+  // reports a failed write); the claim/retry logic under test is real.
+  function failingOnce(table: string, failingWrite: 'update' | 'insert'): SupabaseClient {
+    let failed = false;
+    const failure = {
+      data: null,
+      error: { message: 'simulated database outage', code: 'XX000' },
+    };
+    const failedBuilder: Record<string, unknown> = {};
+    for (const method of ['eq', 'is', 'select', 'single', 'maybeSingle']) {
+      failedBuilder[method] = () => failedBuilder;
+    }
+    failedBuilder.then = (resolve: (value: typeof failure) => unknown) =>
+      Promise.resolve(failure).then(resolve);
+    return new Proxy(serviceClient, {
+      get(target, prop, receiver) {
+        if (prop !== 'from') return Reflect.get(target, prop, receiver);
+        return (name: string) => {
+          const builder = target.from(name);
+          if (name !== table || failed) return builder;
+          return new Proxy(builder, {
+            get(b, method, r) {
+              if (method === failingWrite && !failed) {
+                return () => {
+                  failed = true;
+                  return failedBuilder;
+                };
+              }
+              const value = Reflect.get(b, method, r);
+              return typeof value === 'function' ? value.bind(b) : value;
+            },
+          });
+        };
+      },
+    }) as SupabaseClient;
+  }
+
+  async function billingEvent(providerEventId: string) {
+    const { data } = await serviceClient
+      .from('billing_events')
+      .select('processed_at, processing_attempts, last_error_code, processing_started_at')
+      .eq('provider_event_id', providerEventId)
+      .single();
+    return data!;
+  }
+
+  it('a webhook whose processing fails is reprocessed by the gateway retry -- the payment is applied, not lost', async () => {
+    const checkout = await startSubscriptionCheckout(serviceClient, {
+      orgId,
+      planId,
+      idempotencyKey: `test-${orgId}`,
+    });
+    const providerEventId = `evt-retry-${orgId}`;
+    const rawBody = JSON.stringify({
+      providerEventId,
+      type: 'payment_succeeded',
+      providerReference: checkout.providerSubscriptionId,
+      orgId,
+      amount: 499,
+      currency: 'ZAR',
+    });
+
+    // Attempt 1: the organisation write fails mid-way.
+    await expect(
+      processBillingWebhookEvent(failingOnce('organizations', 'update'), {
+        rawBody,
+        signatureHeader: 'test-signature',
+      }),
+    ).rejects.toThrow(/billing_write_failed: activate organisation/);
+
+    const afterFailure = await billingEvent(providerEventId);
+    expect(afterFailure.processed_at).toBeNull();
+    expect(afterFailure.processing_started_at).toBeNull(); // claim released
+    expect(afterFailure.processing_attempts).toBe(1);
+    expect(afterFailure.last_error_code).toBe('billing_write_failed');
+    const { data: orgAfterFailure } = await serviceClient
+      .from('organizations')
+      .select('status')
+      .eq('id', orgId)
+      .single();
+    expect(orgAfterFailure!.status).toBe('trial');
+
+    // Attempt 2: the gateway retries the identical delivery -- it is applied.
+    const retry = await processBillingWebhookEvent(serviceClient, {
+      rawBody,
+      signatureHeader: 'test-signature',
+    });
+    expect(retry.alreadyProcessed).toBe(false);
+
+    const { data: org } = await serviceClient
+      .from('organizations')
+      .select('status')
+      .eq('id', orgId)
+      .single();
+    expect(org!.status).toBe('active');
+    const { data: payments } = await serviceClient
+      .from('subscription_payments')
+      .select('id, status, provider_event_id')
+      .eq('org_id', orgId);
+    expect(payments).toHaveLength(1); // the checkout row, reused -- not a second charge
+    expect(payments![0]).toMatchObject({
+      id: checkout.subscriptionPaymentId,
+      status: 'paid',
+      provider_event_id: providerEventId,
+    });
+    const { count: invoices } = await serviceClient
+      .from('subscription_invoices')
+      .select('id', { count: 'exact', head: true })
+      .eq('org_id', orgId);
+    expect(invoices).toBe(1);
+
+    const processed = await billingEvent(providerEventId);
+    expect(processed.processed_at).not.toBeNull();
+    expect(processed.processing_attempts).toBe(2);
+    expect(processed.last_error_code).toBeNull();
+
+    // Attempt 3: once applied, a further redelivery is a no-op.
+    const third = await processBillingWebhookEvent(serviceClient, {
+      rawBody,
+      signatureHeader: 'test-signature',
+    });
+    expect(third.alreadyProcessed).toBe(true);
+  });
+
+  it('a recurring charge whose processing fails is not recorded twice when the retry succeeds', async () => {
+    const checkout = await startSubscriptionCheckout(serviceClient, {
+      orgId,
+      planId,
+      idempotencyKey: `test-${orgId}`,
+    });
+    await processBillingWebhookEvent(serviceClient, {
+      rawBody: JSON.stringify({
+        providerEventId: `evt-first-${orgId}`,
+        type: 'payment_succeeded',
+        providerReference: checkout.providerSubscriptionId,
+        orgId,
+        amount: 499,
+        currency: 'ZAR',
+      }),
+      signatureHeader: 'test-signature',
+    });
+
+    // A later month's renewal (new event, same subscription reference) fails after its payment
+    // row was recorded...
+    const renewal = JSON.stringify({
+      providerEventId: `evt-renewal-${orgId}`,
+      type: 'payment_succeeded',
+      providerReference: checkout.providerSubscriptionId,
+      orgId,
+      amount: 499,
+      currency: 'ZAR',
+    });
+    await expect(
+      processBillingWebhookEvent(failingOnce('organization_subscriptions', 'update'), {
+        rawBody: renewal,
+        signatureHeader: 'test-signature',
+      }),
+    ).rejects.toThrow(/billing_write_failed: activate subscription/);
+
+    // ...and the retry reuses that row.
+    await processBillingWebhookEvent(serviceClient, {
+      rawBody: renewal,
+      signatureHeader: 'test-signature',
+    });
+    const { data: payments } = await serviceClient
+      .from('subscription_payments')
+      .select('provider_event_id, status, amount')
+      .eq('org_id', orgId)
+      .order('created_at');
+    expect(payments!.map((p) => p.provider_event_id)).toEqual([
+      `evt-first-${orgId}`,
+      `evt-renewal-${orgId}`,
+    ]);
+    expect(payments!.every((p) => p.status === 'paid' && Number(p.amount) === 499)).toBe(true);
+    expect((await billingEvent(`evt-renewal-${orgId}`)).processed_at).not.toBeNull();
+  });
+
+  it('a delivery of an event another request is still processing is refused as retryable, never applied twice', async () => {
+    const checkout = await startSubscriptionCheckout(serviceClient, {
+      orgId,
+      planId,
+      idempotencyKey: `test-${orgId}`,
+    });
+    const providerEventId = `evt-inflight-${orgId}`;
+    const rawBody = JSON.stringify({
+      providerEventId,
+      type: 'payment_succeeded',
+      providerReference: checkout.providerSubscriptionId,
+      orgId,
+      amount: 499,
+      currency: 'ZAR',
+    });
+
+    // Another request holds the claim (it has started and not finished).
+    const { data: claim } = await serviceClient.rpc('claim_billing_event', {
+      p_org_id: orgId,
+      p_provider_name: 'mock',
+      p_provider_event_id: providerEventId,
+      p_event_type: 'payment_succeeded',
+      p_payload: {},
+    });
+    expect(claim).toBe('claimed');
+
+    await expect(
+      processBillingWebhookEvent(serviceClient, { rawBody, signatureHeader: 'test-signature' }),
+    ).rejects.toBeInstanceOf(BillingEventInProgressError);
+    const { data: untouched } = await serviceClient
+      .from('subscription_payments')
+      .select('status')
+      .eq('id', checkout.subscriptionPaymentId)
+      .single();
+    expect(untouched!.status).toBe('pending');
+
+    // The other request fails and releases its claim: the next delivery processes the event.
+    await serviceClient.rpc('fail_billing_event', {
+      p_provider_name: 'mock',
+      p_provider_event_id: providerEventId,
+      p_error_code: 'processing_error',
+    });
+    const result = await processBillingWebhookEvent(serviceClient, {
+      rawBody,
+      signatureHeader: 'test-signature',
+    });
+    expect(result.alreadyProcessed).toBe(false);
+    const { data: org } = await serviceClient
+      .from('organizations')
+      .select('status')
+      .eq('id', orgId)
+      .single();
+    expect(org!.status).toBe('active');
+  });
+
+  it('two simultaneous deliveries of the same event apply it exactly once', async () => {
+    const checkout = await startSubscriptionCheckout(serviceClient, {
+      orgId,
+      planId,
+      idempotencyKey: `test-${orgId}`,
+    });
+    const rawBody = JSON.stringify({
+      providerEventId: `evt-concurrent-${orgId}`,
+      type: 'payment_succeeded',
+      providerReference: checkout.providerSubscriptionId,
+      orgId,
+      amount: 499,
+      currency: 'ZAR',
+    });
+
+    const outcomes = await Promise.allSettled(
+      [1, 2, 3].map(() =>
+        processBillingWebhookEvent(serviceClient, { rawBody, signatureHeader: 'test-signature' }),
+      ),
+    );
+    const applied = outcomes.filter(
+      (o) => o.status === 'fulfilled' && o.value.alreadyProcessed === false,
+    );
+    expect(applied).toHaveLength(1);
+    for (const o of outcomes) {
+      if (o.status === 'rejected') expect(o.reason).toBeInstanceOf(BillingEventInProgressError);
+    }
+
+    const { count: payments } = await serviceClient
+      .from('subscription_payments')
+      .select('id', { count: 'exact', head: true })
+      .eq('org_id', orgId);
+    expect(payments).toBe(1);
+    const { count: invoices } = await serviceClient
+      .from('subscription_invoices')
+      .select('id', { count: 'exact', head: true })
+      .eq('org_id', orgId);
+    expect(invoices).toBe(1);
   });
 
   it('a payment_failed event marks the org overdue without touching subscription_payments as paid', async () => {

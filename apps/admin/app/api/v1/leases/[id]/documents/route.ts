@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { MAX_UPLOAD_FILE_BYTES, oversizedUploadResponse } from '@/lib/uploadLimits';
 import { getServerSupabaseClient } from '@/lib/supabase/server';
 import { requireOrgRole, requirePropertyAccess } from '@/lib/portfolio';
 import { scanUpload } from '@/lib/uploadScan';
@@ -9,7 +10,7 @@ import { mapLeaseDocumentRow } from '@/lib/leasing';
 
 type RouteParams = { params: Promise<{ id: string }> };
 
-const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024;
+const MAX_FILE_SIZE_BYTES = MAX_UPLOAD_FILE_BYTES; // TD-116: what Next delivers through proxy.ts
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 // PDF or DOCX -- a completed/signed lease is typically a PDF; a still-editable draft might be DOCX.
 // Deliberately narrower than ALLOWED_MIME_TYPES (no image types -- a photographed lease page isn't
@@ -106,6 +107,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
   let form: FormData;
   try {
+    const oversized = oversizedUploadResponse(request);
+    if (oversized) return oversized;
     form = await request.formData();
   } catch {
     return NextResponse.json(
@@ -125,7 +128,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   }
   if (file.size > MAX_FILE_SIZE_BYTES) {
     return NextResponse.json(
-      { error: { code: 'file_too_large', message: 'File must be 25MB or smaller.' } },
+      { error: { code: 'file_too_large', message: 'File must be 10 MB or smaller.' } },
       { status: 400 },
     );
   }

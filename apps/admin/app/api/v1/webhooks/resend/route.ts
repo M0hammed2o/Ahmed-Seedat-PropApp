@@ -21,7 +21,6 @@ export async function POST(request: NextRequest) {
   // no user_id to key on; Resend's own retries come from a small, stable set of IPs and won't
   // trip this, a flood/replay attempt will.
   const limited = await rateLimitOrRespond(
-    serviceClient,
     `resend-webhook:${resolveTrustedClientIp(request)}`,
     RATE_LIMITS.webhookRequestsPerMinute,
     60,

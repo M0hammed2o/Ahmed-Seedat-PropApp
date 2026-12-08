@@ -31,7 +31,7 @@ export interface InvoiceRow {
   displayStatus: 'Draft' | 'Issued' | 'Partially paid' | 'Paid' | 'Overdue' | 'Void';
   emailedAt: string | null;
   voidedAt: string | null;
-  source: 'rent_schedule' | 'manual';
+  source: 'rent_schedule' | 'manual' | 'opening_balance';
 }
 
 const STATUS_PRESENTATION: Record<InvoiceRow['displayStatus'], StatusPresentation> = {

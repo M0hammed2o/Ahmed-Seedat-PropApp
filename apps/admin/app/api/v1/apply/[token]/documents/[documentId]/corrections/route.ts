@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { applyRouteRateLimit } from '@/lib/applyRateLimit';
 import { z } from 'zod';
 import { getServerSupabaseClient, getServiceRoleClient } from '@/lib/supabase/server';
 import { writeAuditEvent } from '@/lib/audit';
@@ -19,6 +20,8 @@ const correctionsSchema = z.object({
  */
 export async function POST(request: NextRequest, { params }: RouteParams) {
   const { token, documentId } = await params;
+  const limited = await applyRouteRateLimit(request, token);
+  if (limited) return limited;
   const supabase = await getServerSupabaseClient();
 
   let body: unknown;

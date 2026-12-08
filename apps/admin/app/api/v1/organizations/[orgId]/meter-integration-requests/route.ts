@@ -44,12 +44,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   if (!(await requireOrgRole(auth.supabase, orgId, 'viewer'))) {
     return jsonError(403, 'forbidden', 'You are not a member of this organisation.');
   }
-  const limited = await rateLimitOrRespond(
-    getServiceRoleClient(),
-    `meter-integration-request:${auth.user.id}`,
-    10,
-    3600,
-  );
+  const limited = await rateLimitOrRespond(`meter-integration-request:${auth.user.id}`, 10, 3600);
   if (limited) return limited;
   const d = parsed.data;
   const { data, error } = await auth.supabase

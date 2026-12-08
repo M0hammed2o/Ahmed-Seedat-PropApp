@@ -86,7 +86,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const message = err instanceof Error ? err.message : 'Checkout failed.';
     const code = message.startsWith('commercial_setup_not_complete')
       ? 'commercial_setup_not_complete'
-      : 'billing_checkout_failed';
+      : message.startsWith('offline_arrangement_active')
+        ? 'offline_arrangement_active'
+        : 'billing_checkout_failed';
     return NextResponse.json(
       { error: { code, message } },
       { status: code === 'billing_checkout_failed' ? 422 : 409 },

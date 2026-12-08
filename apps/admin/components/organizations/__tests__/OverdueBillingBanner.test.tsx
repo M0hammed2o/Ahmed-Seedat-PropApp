@@ -21,3 +21,20 @@ describe('OverdueBillingBanner', () => {
     expect(screen.queryByRole('link', { name: /update payment method/i })).toBeNull();
   });
 });
+
+describe('OverdueBillingBanner for an ended offline arrangement (TD-112)', () => {
+  it('names the end date and grace period, offers contact, and never mentions a failed card payment', () => {
+    render(
+      <OverdueBillingBanner
+        canManageBilling
+        offlineArrangement={{ endsOn: '2027-01-31', graceUntil: '2027-02-07' }}
+      />,
+    );
+    expect(screen.getByText(/arrangement ended on 2027-01-31/i)).toBeTruthy();
+    expect(screen.getByText(/until 2027-02-07/i)).toBeTruthy();
+    expect(screen.queryByText(/didn.t go through/i)).toBeNull();
+    expect(screen.queryByRole('link', { name: /update payment method/i })).toBeNull();
+    const contact = screen.getByRole('link', { name: /contact proplyst/i });
+    expect(contact.getAttribute('href')).toMatch(/^mailto:/);
+  });
+});

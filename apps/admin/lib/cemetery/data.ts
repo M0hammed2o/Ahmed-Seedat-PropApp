@@ -52,8 +52,14 @@ export interface SiteRow {
   reserved_for_purchaser_id: string | null;
   reserved_until: string | null;
   reservation_notes: string | null;
+  reservation_hold_reason: string | null;
   unavailable_reason: string | null;
   notes: string | null;
+  // Migration 199 (optional so fixtures written before it still type-check).
+  latitude?: number | null;
+  longitude?: number | null;
+  gps_accuracy_m?: number | null;
+  gps_source?: string | null;
 }
 
 export interface PurchaserRow {
@@ -76,6 +82,8 @@ export interface SaleRow {
   cemetery_id: string;
   site_id: string;
   purchaser_id: string;
+  /** Current rights holder (migration 192): the purchaser until an approved transfer changes it. */
+  holder_purchaser_id?: string;
   sale_number: string;
   tenure_model: CemeteryTenureModel;
   sale_date: string;
@@ -266,6 +274,7 @@ export interface RegisterSite {
   notes: string | null;
   unavailableReason: string | null;
   reservedUntil: string | null;
+  reservationHoldReason: string | null;
   reservedFor: { id: string; name: string } | null;
   sale: {
     id: string;
@@ -366,6 +375,7 @@ export async function loadCemeteryRegister(
       notes: s.notes,
       unavailableReason: s.unavailable_reason,
       reservedUntil: s.reserved_until,
+      reservationHoldReason: s.reservation_hold_reason ?? null,
       reservedFor: reservedFor ? { id: reservedFor.id, name: reservedFor.full_name } : null,
       sale: sale
         ? {
@@ -457,6 +467,10 @@ export interface SiteEventRow {
   event_type:
     | 'reserved'
     | 'reservation_released'
+    | 'reservation_expired'
+    | 'reservation_extended'
+    | 'reservation_hold_set'
+    | 'reservation_hold_cleared'
     | 'sold'
     | 'sale_cancelled'
     | 'withdrawn'
@@ -478,7 +492,9 @@ export async function loadSiteEvents(
       .from('cemetery_site_events')
       .select('id, site_id, event_type, event_date, sale_id, purchaser_id, notes, created_at')
       .order('event_date')
-      .order('created_at');
+      .order('created_at')
+      // Unique last key: stable paging even when two events share a date and timestamp (migration 229).
+      .order('id');
     if (filter.siteId) q = q.eq('site_id', filter.siteId);
     return q.range(from, to);
   }, 'site history');

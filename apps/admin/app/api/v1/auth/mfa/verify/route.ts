@@ -52,7 +52,6 @@ export async function POST(request: NextRequest) {
 
   const serviceClient = getServiceRoleClient();
   const limited = await rateLimitOrRespond(
-    serviceClient,
     `auth-mfa-verify:${resolveTrustedClientIp(request)}`,
     RATE_LIMITS.mfaVerifyAttemptsPerMinute,
     60,

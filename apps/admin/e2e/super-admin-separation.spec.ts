@@ -30,7 +30,9 @@ test.describe('Super Admin separation', () => {
     // (signup-and-onboarding.spec.ts's own comment) -- `networkidle` alone doesn't reliably wait
     // it out, so this assertion gets the same generous timeout that route's own first-visit
     // assertion already uses.
-    await expect(page.getByText(/two-factor authentication required/i)).toBeVisible({
+    await expect(
+      page.getByRole('heading', { name: /two-factor authentication required/i }),
+    ).toBeVisible({
       timeout: 30_000,
     });
 

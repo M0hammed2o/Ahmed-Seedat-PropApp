@@ -63,6 +63,35 @@ describe('cemetery monthly report', () => {
     });
   });
 
+  // Migration 189: an extension or an expiry hold must not read as a release (before 189 every
+  // unknown event type fell through to "available"); a lapse at the end date is a release.
+  it('keeps a site reserved through extensions and holds, and frees it when the reservation lapses', () => {
+    const events = [
+      ev('s1', 'reserved', '2026-01-10'),
+      ev('s1', 'reservation_extended', '2026-02-01'),
+      ev('s1', 'reservation_hold_set', '2026-03-02'),
+      ev('s1', 'reservation_hold_cleared', '2026-03-20'),
+      ev('s2', 'reserved', '2026-01-15'),
+      ev('s2', 'reservation_expired', '2026-02-16'),
+    ];
+    expect(statusAt(['s1', 's2'], events, '2026-01-31')).toMatchObject({ reserved: 2 });
+    expect(statusAt(['s1', 's2'], events, '2026-03-31')).toMatchObject({
+      reserved: 1,
+      available: 1,
+    });
+    const [feb] = buildMonthlyReport({
+      months: ['2026-02'],
+      siteIds: ['s1', 's2'],
+      sales: [],
+      payments: [],
+      burials: [],
+      events,
+      today: '2026-10-31',
+    });
+    expect(feb!.reservationsReleased).toBe(1);
+    expect(feb!.reservationsMade).toBe(0);
+  });
+
   it('counts sales by sale date, cancellations by cancellation date, money by payment date, and month-end balances', () => {
     const sales = [
       {

@@ -4,8 +4,8 @@ name: Staging verify
 # not depend on a developer laptop. Uses only the local Supabase CLI stack inside the runner — no hosted database,
 # no secrets, every external provider unset (mock e-mail, no payments, no WhatsApp).
 #   Push to a branch named staging/** or run it manually (Actions → Staging verify → Run workflow).
-# The repository-wide Prettier check is NOT gated here: it already fails on main (291 files, pre-existing) and would
-# stop the job before any real check runs (see docs/UTILITIES_PHASE3_VALIDATION_REPORT.md).
+# The repository-wide Prettier check is gated here too since 2026-11-01 (TD-78: the repository was formatted and main's
+# CI repaired, so it can pass).
 
 on:
   push:
@@ -30,6 +30,8 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Format check
+        run: pnpm format:check
       - name: Lint
         run: pnpm lint
       - name: Typecheck

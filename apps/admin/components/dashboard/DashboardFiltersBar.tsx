@@ -28,21 +28,32 @@ function lastDayOfMonth(month: string): string {
 }
 
 const selectClass =
-  'h-9 rounded-xl border border-border bg-card px-3 text-[13px] text-foreground outline-none focus:border-primary/40';
+  'h-9 max-w-[13rem] truncate rounded-xl border border-border bg-card px-3 text-[13px] text-foreground outline-none focus:border-primary/40 sm:max-w-xs';
 
 export function DashboardFiltersBar({
   properties,
+  owners = [],
+  selectedOwner = '',
   selectedPropertyId,
   selectedPeriod,
   selectedFrom,
   selectedTo,
+  basePath = '/dashboard',
+  hidePeriod = false,
 }: {
   properties: DashboardPropertyOption[];
+  /** TD-101: ownership entities for the ownership scope (lib/portfolioScope.ts). */
+  owners?: Array<{ id: string; name: string; ownerType: string }>;
+  selectedOwner?: string;
   selectedPropertyId: string;
   selectedPeriod: DashboardPeriod;
   /** Bounds of a custom range (period=custom), used to show the chosen month or year. */
   selectedFrom?: string;
   selectedTo?: string;
+  /** Page the filter applies to (the reports page reuses this bar). */
+  basePath?: string;
+  /** Hide the period controls on pages that have their own fixed periods. */
+  hidePeriod?: boolean;
 }) {
   const thisYear = new Date().getFullYear();
   const isWholeMonth =
@@ -69,11 +80,35 @@ export function DashboardFiltersBar({
       params.delete('to');
     }
     const qs = params.toString();
-    router.push(qs ? `/dashboard?${qs}` : '/dashboard');
+    router.push(qs ? `${basePath}?${qs}` : basePath);
   }
 
   return (
     <div className="panel flex flex-wrap items-center gap-3 px-4 py-3">
+      {owners.length > 0 ? (
+        <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+          Ownership
+          <select
+            value={selectedOwner}
+            onChange={(e) => updateParams({ owner: e.target.value || null })}
+            className={selectClass}
+          >
+            <option value="">Whole portfolio</option>
+            <option value="company">Companies</option>
+            <option value="trust">Trusts</option>
+            <option value="individual">Individuals</option>
+            <option value="shared">Shared properties</option>
+            <optgroup label="Ownership entity">
+              {owners.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </optgroup>
+          </select>
+        </label>
+      ) : null}
+
       <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
         Property
         <select
@@ -90,71 +125,77 @@ export function DashboardFiltersBar({
         </select>
       </label>
 
-      <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-        Period
-        <select
-          value={selectedPeriod === 'custom' ? 'custom' : selectedPeriod}
-          onChange={(e) => updateParams({ period: e.target.value })}
-          className={selectClass}
-        >
-          {PERIOD_OPTIONS.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-          {selectedPeriod === 'custom' ? <option value="custom">Chosen month / year</option> : null}
-        </select>
-      </label>
+      {hidePeriod ? null : (
+        <>
+          <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+            Period
+            <select
+              value={selectedPeriod === 'custom' ? 'custom' : selectedPeriod}
+              onChange={(e) => updateParams({ period: e.target.value })}
+              className={selectClass}
+            >
+              {PERIOD_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+              {selectedPeriod === 'custom' ? (
+                <option value="custom">Chosen month / year</option>
+              ) : null}
+            </select>
+          </label>
 
-      <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-        Month
-        <input
-          type="month"
-          aria-label="Show a single month"
-          value={isWholeMonth ? selectedFrom!.slice(0, 7) : ''}
-          max={`${thisYear}-12`}
-          onChange={(e) =>
-            e.target.value
-              ? updateParams({
-                  period: 'custom',
-                  from: `${e.target.value}-01`,
-                  to: lastDayOfMonth(e.target.value),
-                })
-              : undefined
-          }
-          className={selectClass}
-        />
-      </label>
+          <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+            Month
+            <input
+              type="month"
+              aria-label="Show a single month"
+              value={isWholeMonth ? selectedFrom!.slice(0, 7) : ''}
+              max={`${thisYear}-12`}
+              onChange={(e) =>
+                e.target.value
+                  ? updateParams({
+                      period: 'custom',
+                      from: `${e.target.value}-01`,
+                      to: lastDayOfMonth(e.target.value),
+                    })
+                  : undefined
+              }
+              className={selectClass}
+            />
+          </label>
 
-      <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-        Year
-        <select
-          aria-label="Show a calendar year"
-          value={isWholeYear ? selectedFrom!.slice(0, 4) : ''}
-          onChange={(e) =>
-            e.target.value
-              ? updateParams({
-                  period: 'custom',
-                  from: `${e.target.value}-01-01`,
-                  to: `${e.target.value}-12-31`,
-                })
-              : undefined
-          }
-          className={selectClass}
-        >
-          <option value="">—</option>
-          {[thisYear, thisYear - 1, thisYear - 2].map((y) => (
-            <option key={y} value={y}>
-              {y}
-            </option>
-          ))}
-        </select>
-      </label>
+          <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+            Year
+            <select
+              aria-label="Show a calendar year"
+              value={isWholeYear ? selectedFrom!.slice(0, 4) : ''}
+              onChange={(e) =>
+                e.target.value
+                  ? updateParams({
+                      period: 'custom',
+                      from: `${e.target.value}-01-01`,
+                      to: `${e.target.value}-12-31`,
+                    })
+                  : undefined
+              }
+              className={selectClass}
+            >
+              <option value="">—</option>
+              {[thisYear, thisYear - 1, thisYear - 2].map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          </label>
+        </>
+      )}
 
-      {selectedPropertyId || selectedPeriod !== 'this_month' ? (
+      {selectedPropertyId || selectedOwner || selectedPeriod !== 'this_month' ? (
         <button
           type="button"
-          onClick={() => router.push('/dashboard')}
+          onClick={() => router.push(basePath)}
           className="text-[12px] font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
         >
           Clear filters

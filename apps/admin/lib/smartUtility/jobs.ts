@@ -634,13 +634,36 @@ export async function runDueSubmissions(serviceClient: SupabaseClient, now: Date
       .range(f, t),
   );
   const enabled = await enabledUtilityOrgs(serviceClient);
-  let generated = 0;
+  const day = (d: Date) => d.toISOString().slice(0, 10);
+  const due: { propertyId: string; period: { start: Date; end: Date } }[] = [];
   for (const s of settings ?? []) {
     if (!enabled.has(s.org_id as string)) continue;
     const period = duePeriod(now, s.billing_day, s.lead_days);
-    if (!period) continue;
+    if (period) due.push({ propertyId: s.property_id, period });
+  }
+  // Packs that already exist for their due period are skipped with ONE lookup per chunk (2026-11-24). Before,
+  // generateSubmission ran three lookups per property on every run of its window only to find the pack already
+  // there, so the step grew with the portfolio. generateSubmission still re-checks itself, so a pack created
+  // in between is never duplicated or replaced.
+  const existing = new Set<string>();
+  for (let i = 0; i < due.length; i += 200) {
+    const chunk = due.slice(i, i + 200);
+    const { data: rows, error: existingError } = await serviceClient
+      .from('municipal_submissions')
+      .select('property_id, period_start')
+      .in(
+        'property_id',
+        chunk.map((x) => x.propertyId),
+      )
+      .in('period_start', [...new Set(chunk.map((x) => day(x.period.start)))]);
+    if (existingError) throw new Error(`existing submissions lookup: ${existingError.message}`);
+    for (const r of rows ?? []) existing.add(`${r.property_id}|${r.period_start}`);
+  }
+  let generated = 0;
+  for (const { propertyId, period } of due) {
+    if (existing.has(`${propertyId}|${day(period.start)}`)) continue;
     const res = await generateSubmission(serviceClient, {
-      propertyId: s.property_id,
+      propertyId,
       period,
       actorUserId: null,
       now,

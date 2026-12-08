@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Application, Inspection } from '@propvault/types';
@@ -18,6 +19,11 @@ import { InspectionsTable } from '@/components/tables/InspectionsTable';
 import { UnitActionsPanel } from '@/components/units/UnitActionsPanel';
 import { UnitFinancesPanel } from '@/components/units/UnitFinancesPanel';
 import { ADMIN_DEMO_MODE } from '@/lib/demoMode';
+import { loadCurrentOccupancies } from '@/lib/occupancy';
+import {
+  UnitOccupancyPanel,
+  type UnitOccupancyView,
+} from '@/components/occupancy/UnitOccupancyPanel';
 
 type RouteParams = { params: Promise<{ id: string; unitId: string }> };
 
@@ -189,6 +195,54 @@ export default async function UnitDetailPage({ params }: RouteParams) {
       .map((t) => ({ id: t.id, fullName: t.full_name }));
   }
 
+  const { count: openMaintenanceCount } = await supabase
+    .from('maintenance_tickets')
+    .select('id', { count: 'exact', head: true })
+    .eq('unit_id', unitId)
+    .neq('status', 'completed');
+  const openMaintenance = openMaintenanceCount ?? 0;
+
+  // Occupancy without a lease (migration 233): who occupies this unit when no lease governs it.
+  const occupancies = await loadCurrentOccupancies(supabase, { propertyId });
+  const current =
+    occupancies.find((o) => o.units.some((u) => u.id === unitId && !u.released)) ?? null;
+  // TD-99 (238): offering "Set up billing" needs operations AND finance rights here (the RPC re-checks).
+  let canSetUpBilling = false;
+  if (canEdit && current && current.status === 'occupied') {
+    const [ops, fin] = await Promise.all([
+      supabase.rpc('has_property_operations_write', { p_property_id: propertyId }),
+      supabase.rpc('has_property_finance_write', { p_property_id: propertyId }),
+    ]);
+    canSetUpBilling = ops.data === true && fin.data === true;
+  }
+  let tenantOptions: { id: string; fullName: string }[] = [];
+  let freeUnits: { id: string; label: string }[] = [];
+  if (canEdit && !current && !activeLease) {
+    const [{ data: tenantRows }, { data: unitRows }] = await Promise.all([
+      supabase
+        .from('tenants')
+        .select('id, full_name')
+        .eq('org_id', unit.orgId)
+        .order('full_name')
+        .limit(1000),
+      supabase
+        .from('units')
+        .select('id, unit_label, status')
+        .eq('property_id', propertyId)
+        .not('status', 'in', '(occupied,archived)')
+        .neq('id', unitId)
+        .order('unit_label'),
+    ]);
+    tenantOptions = (tenantRows ?? []).map((t) => ({
+      id: t.id as string,
+      fullName: t.full_name as string,
+    }));
+    freeUnits = (unitRows ?? []).map((u) => ({
+      id: u.id as string,
+      label: u.unit_label as string,
+    }));
+  }
+
   return (
     <UnitDetailView
       unit={unit}
@@ -200,6 +254,21 @@ export default async function UnitDetailPage({ params }: RouteParams) {
       isPrincipal={isPrincipal}
       activeLeaseId={activeLease?.id ?? null}
       currentTenants={currentTenants}
+      openMaintenance={openMaintenance}
+      occupancyPanel={
+        unit.status === 'archived' ? null : (
+          <UnitOccupancyPanel
+            propertyId={propertyId}
+            unitId={unitId}
+            occupancy={current as UnitOccupancyView | null}
+            hasActiveLease={Boolean(activeLease)}
+            canEdit={canEdit}
+            tenants={tenantOptions}
+            freeUnits={freeUnits}
+            canSetUpBilling={canSetUpBilling}
+          />
+        )
+      }
     />
   );
 }
@@ -214,6 +283,8 @@ function UnitDetailView({
   isPrincipal,
   activeLeaseId = null,
   currentTenants = [],
+  occupancyPanel = null,
+  openMaintenance = 0,
 }: {
   unit: {
     id: string;
@@ -233,6 +304,9 @@ function UnitDetailView({
   isPrincipal: boolean;
   activeLeaseId?: string | null;
   currentTenants?: { id: string; fullName: string }[];
+  occupancyPanel?: ReactNode;
+  /** TD-102: maintenance tickets on this unit that are not completed. */
+  openMaintenance?: number;
 }) {
   const addLeaseAction = (
     <Link href={`/properties/${propertyId}/units/${unit.id}/leases/new`}>
@@ -281,8 +355,19 @@ function UnitDetailView({
             }
           />
         </div>
-        <div className="mt-1">
+        <div className="mt-1 flex flex-wrap items-center gap-2">
           <StatusBadge presentation={UNIT_STATUS_PRESENTATION[unit.status]} />
+          {/* TD-102: an occupied unit can need maintenance too; it stays "occupied" and the open
+              tickets are shown beside the status instead of flipping it to maintenance. */}
+          {openMaintenance > 0 ? (
+            <Link
+              href="/maintenance"
+              className="rounded-full border border-light-border px-2 py-0.5 text-xs text-light-textSecondary hover:underline dark:border-dark-border dark:text-dark-textSecondary"
+              data-testid="unit-open-maintenance"
+            >
+              {openMaintenance} open maintenance {openMaintenance === 1 ? 'ticket' : 'tickets'}
+            </Link>
+          ) : null}
         </div>
       </div>
 
@@ -295,6 +380,8 @@ function UnitDetailView({
           propertyId={propertyId}
         />
       ) : null}
+
+      {occupancyPanel}
 
       {currentTenants.length > 0 ? (
         <Panel title="Current tenant" bodyClassName="p-4">

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { normalizePhoneToE164 } from '@/lib/phone';
 
 // Request schemas shared by the cemetery API routes.
 
@@ -24,6 +25,14 @@ export const purchaserSchema = z.object({
   nextOfKinPhone: optionalText(40),
   nextOfKinRelationship: optionalText(80),
   notes: optionalText(2000),
+  // Migration 192: messaging preferences. Optional so that older forms never reset them.
+  preferredLanguage: z.enum(['en', 'zu']).optional(),
+  preferredChannel: z.enum(['whatsapp', 'sms', 'email', 'none']).optional(),
+  dateOfBirth: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date (YYYY-MM-DD)')
+    .optional()
+    .nullable(),
 });
 
 export type PurchaserInput = z.infer<typeof purchaserSchema>;
@@ -38,6 +47,11 @@ export function purchaserRow(d: PurchaserInput) {
     next_of_kin_phone: d.nextOfKinPhone,
     next_of_kin_relationship: d.nextOfKinRelationship,
     notes: d.notes,
+    // The messaging number is derived from the contact number (SA local or international form); null if neither.
+    phone_e164: d.phone ? normalizePhoneToE164(d.phone) : null,
+    ...(d.preferredLanguage ? { preferred_language: d.preferredLanguage } : {}),
+    ...(d.preferredChannel ? { preferred_channel: d.preferredChannel } : {}),
+    ...(d.dateOfBirth !== undefined ? { date_of_birth: d.dateOfBirth || null } : {}),
   };
 }
 
@@ -79,6 +93,24 @@ export const reservationSchema = z.object({
   reservedUntil: isoDate.optional().nullable(),
   notes: optionalText(500),
 });
+
+/** Changes to a reservation that stays in place (migration 189): extend its end date, or place / lift an expiry
+ * hold. A reason is required for an extension and a hold; it is kept in the site's history. */
+export const reservationChangeSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('extend'),
+    reservedUntil: isoDate,
+    reason: z.string().trim().min(1, 'Give a reason').max(300),
+  }),
+  z.object({
+    action: z.literal('hold'),
+    reason: z.string().trim().min(1, 'Give a reason').max(300),
+  }),
+  z.object({
+    action: z.literal('release_hold'),
+    reason: optionalText(300),
+  }),
+]);
 
 export const availabilitySchema = z.object({
   unavailable: z.boolean(),

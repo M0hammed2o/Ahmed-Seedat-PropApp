@@ -189,3 +189,57 @@ describe('TenantForm (edit mode)', () => {
     expect(screen.queryByRole('radio', { name: /Manage internally only/i })).toBeNull();
   });
 });
+
+// Occupancy without a lease (migration 233): an existing tenant already in the unit can be recorded
+// as occupying it now. Opt-in: the lease flow above stays the default.
+describe('TenantForm (create mode) — already in occupation', () => {
+  it('offers the occupancy option only once a unit is chosen, with the lease flow as the default', () => {
+    global.fetch = mockFetchSequence([{ status: 201, body: { tenant: { id: 'new-tenant-1' } } }]);
+    render(<TenantForm mode="create" orgId="org-1" properties={PROPERTIES} units={UNITS} />);
+    expect(screen.queryByRole('radio', { name: /Already in occupation/i })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Property'), { target: { value: 'property-1' } });
+    fireEvent.change(screen.getByLabelText('Unit'), { target: { value: 'unit-601' } });
+    expect(screen.getByRole('radio', { name: /Create or record the lease now/i })).toHaveProperty(
+      'checked',
+      true,
+    );
+    expect(screen.getByRole('radio', { name: /Already in occupation/i })).toHaveProperty(
+      'checked',
+      false,
+    );
+  });
+
+  it('records the occupancy with rent and VAT, invents no date, and opens the unit', async () => {
+    global.fetch = mockFetchSequence([
+      { status: 201, body: { tenant: { id: 'new-tenant-1' } } },
+      { status: 201, body: { occupancyId: 'occ-1' } },
+    ]);
+    render(<TenantForm mode="create" orgId="org-1" properties={PROPERTIES} units={UNITS} />);
+    fireEvent.change(screen.getByLabelText('Full name'), {
+      target: { value: 'Synthetic Test Tenant B' },
+    });
+    fireEvent.change(screen.getByLabelText('Property'), { target: { value: 'property-1' } });
+    fireEvent.change(screen.getByLabelText('Unit'), { target: { value: 'unit-601' } });
+    fireEvent.click(screen.getByRole('radio', { name: /Already in occupation/i }));
+    fireEvent.change(screen.getByLabelText('Agreed monthly rent, excl. VAT (R)'), {
+      target: { value: '12500' },
+    });
+    fireEvent.change(screen.getByLabelText('VAT on rent'), { target: { value: '15' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create tenant' }));
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/properties/property-1/units/unit-601'));
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    const [url, init] = (global.fetch as unknown as { mock: { calls: [string, RequestInit][] } })
+      .mock.calls[1]!;
+    expect(url).toBe('/api/v1/occupancies');
+    expect(JSON.parse(String(init.body))).toEqual({
+      unitIds: ['unit-601'],
+      tenantId: 'new-tenant-1',
+      agreedRent: 12500,
+      rentVatPercent: 15,
+      occupiedSince: null,
+      leasePaperwork: 'pending',
+      declaredDepositHeld: null,
+    });
+  });
+});

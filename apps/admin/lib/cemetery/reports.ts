@@ -35,6 +35,10 @@ export interface ReportEvent {
   event_type:
     | 'reserved'
     | 'reservation_released'
+    | 'reservation_expired'
+    | 'reservation_extended'
+    | 'reservation_hold_set'
+    | 'reservation_hold_cleared'
     | 'sold'
     | 'sale_cancelled'
     | 'withdrawn'
@@ -104,7 +108,14 @@ export function statusAt(
     else if (e.event_type === 'reserved') state.set(e.site_id, 'reserved');
     else if (e.event_type === 'sold') state.set(e.site_id, 'sold');
     else if (e.event_type === 'withdrawn') state.set(e.site_id, 'unavailable');
-    else state.set(e.site_id, 'available'); // released, cancelled, returned to sale
+    else if (
+      // Migration 189: an extension or an expiry hold changes the end date, not the status.
+      e.event_type === 'reservation_extended' ||
+      e.event_type === 'reservation_hold_set' ||
+      e.event_type === 'reservation_hold_cleared'
+    )
+      continue;
+    else state.set(e.site_id, 'available'); // released, expired, cancelled, returned to sale
   }
   const out = { available: 0, reserved: 0, sold: 0, unavailable: 0, occupied: occupied.size };
   for (const id of siteIds) out[state.get(id) ?? 'available'] += 1;
@@ -152,8 +163,11 @@ export function buildMonthlyReport(input: {
       paymentsCollected: round(paid.reduce((a, p) => a + p.amount, 0)),
       reservationsMade: events.filter((e) => e.event_type === 'reserved' && inMonth(e.event_date))
         .length,
+      // Released by hand or lapsed at their end date (migration 189).
       reservationsReleased: events.filter(
-        (e) => e.event_type === 'reservation_released' && inMonth(e.event_date),
+        (e) =>
+          (e.event_type === 'reservation_released' || e.event_type === 'reservation_expired') &&
+          inMonth(e.event_date),
       ).length,
       burials: burials.filter((b) => inMonth(b.burial_date)).length,
       outstandingAtMonthEnd: round(outstanding),

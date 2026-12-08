@@ -282,6 +282,143 @@ describeIfSupabase('POST /api/v1/webhooks/whatsapp (real route, real Meta payloa
     expect(msgA?.body).toBe('from A');
     expect(msgB?.body).toBe('from B');
   });
+
+  // Audit 2026-11-21, WA-02: Meta batches. Before the fix only the FIRST status/message of a
+  // delivery was processed; the rest were acknowledged with 200 and lost.
+  it('processes EVERY status in a batched delivery, using the provider timestamp', async () => {
+    const { data: org } = await serviceClient
+      .from('organizations')
+      .insert({ legal_name: `WA Route Batch ${Date.now()}`, org_type: 'agency' })
+      .select('id')
+      .single();
+    createdOrgIds.push(org!.id);
+
+    const idA = `wamid.batch-a-${crypto.randomUUID()}`;
+    const idB = `wamid.batch-b-${crypto.randomUUID()}`;
+    await serviceClient.from('whatsapp_messages').insert([
+      {
+        org_id: org!.id,
+        direction: 'outbound',
+        to_number: '+27820000881',
+        from_number: '+27000000000',
+        status: 'sent',
+        provider_message_id: idA,
+      },
+      {
+        org_id: org!.id,
+        direction: 'outbound',
+        to_number: '+27820000882',
+        from_number: '+27000000000',
+        status: 'sent',
+        provider_message_id: idB,
+      },
+    ]);
+
+    const ts = 1763700000;
+    const payload = {
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          id: 'WABA',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                statuses: [
+                  { id: idA, status: 'delivered', timestamp: String(ts) },
+                  {
+                    id: idB,
+                    status: 'failed',
+                    timestamp: String(ts + 5),
+                    errors: [{ code: 131047, title: 'Re-engagement message' }],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const res = await POST(postRequest(payload));
+    expect(res.status).toBe(200);
+
+    const { data: rows } = await serviceClient
+      .from('whatsapp_messages')
+      .select('provider_message_id, status, delivered_at, failed_at, failure_reason')
+      .in('provider_message_id', [idA, idB]);
+    const a = rows!.find((r) => r.provider_message_id === idA)!;
+    const b = rows!.find((r) => r.provider_message_id === idB)!;
+    expect(a.status).toBe('delivered');
+    expect(new Date(a.delivered_at as string).getTime()).toBe(ts * 1000);
+    expect(b.status).toBe('failed');
+    expect(new Date(b.failed_at as string).getTime()).toBe((ts + 5) * 1000);
+    expect(b.failure_reason).toBe('131047: Re-engagement message');
+
+    // A redelivery of the same batch is fully idempotent.
+    const again = await POST(postRequest(payload));
+    expect((await again.json()).alreadyProcessed).toBe(true);
+  });
+
+  it('records EVERY inbound message in a batched delivery, including a photo with its caption', async () => {
+    const { data: org } = await serviceClient
+      .from('organizations')
+      .insert({ legal_name: `WA Route Batch In ${Date.now()}`, org_type: 'agency' })
+      .select('id')
+      .single();
+    createdOrgIds.push(org!.id);
+    const { data: tenant } = await serviceClient
+      .from('tenants')
+      .insert({ org_id: org!.id, full_name: 'WA Batch Tenant', status: 'active' })
+      .select('id')
+      .single();
+    const phone = '+27820000883';
+    await serviceClient.from('verified_phone_numbers').insert({
+      org_id: org!.id,
+      entity_type: 'tenant',
+      entity_id: tenant!.id,
+      phone_number_e164: phone,
+    });
+
+    const id1 = `wamid.batch-in-1-${crypto.randomUUID()}`;
+    const id2 = `wamid.batch-in-2-${crypto.randomUUID()}`;
+    createdEventIds.push(id1, id2);
+    const payload = {
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                messages: [
+                  {
+                    id: id1,
+                    from: metaFrom(phone),
+                    type: 'text',
+                    text: { body: 'The geyser is leaking' },
+                  },
+                  {
+                    id: id2,
+                    from: metaFrom(phone),
+                    type: 'image',
+                    image: { id: 'MEDIA-9', mime_type: 'image/jpeg', caption: 'photo' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    expect((await POST(postRequest(payload))).status).toBe(200);
+
+    const { data: rows } = await serviceClient
+      .from('whatsapp_messages')
+      .select('provider_message_id, body, related_entity_id')
+      .in('provider_message_id', [id1, id2]);
+    expect(rows).toHaveLength(2);
+    expect(rows!.find((r) => r.provider_message_id === id1)?.body).toBe('The geyser is leaking');
+    expect(rows!.find((r) => r.provider_message_id === id2)?.body).toBe('[image] photo');
+    expect(rows!.every((r) => r.related_entity_id === tenant!.id)).toBe(true);
+  });
 });
 
 describe('GET /api/v1/webhooks/whatsapp (Meta verification handshake)', () => {
