@@ -93,6 +93,8 @@ interface DashboardData {
   totalUnits: number;
   vacantUnits: number;
   occupiedUnits: number;
+  /** Units with an occupancy awaiting verification (for example from an import): neither let nor vacant yet. */
+  awaitingVerificationUnits: number;
   occupancyPct: number | null; // Stage 18: null (never 0%) when there are zero rentable units -- "not available", not a fabricated 0%.
   occupancyDelta: number | null;
   portfolioValue: number | null;
@@ -169,6 +171,7 @@ const DEMO_DATA: DashboardData = {
   totalUnits: 12,
   vacantUnits: 1,
   occupiedUnits: 11,
+  awaitingVerificationUnits: 0,
   occupancyPct: 92,
   occupancyDelta: 0.4,
   portfolioValue: null,
@@ -509,7 +512,9 @@ export default async function DashboardPage({ searchParams }: SearchParams) {
       icon: Home,
       foot:
         data.totalUnits > 0
-          ? `${data.occupiedUnits} of ${data.totalUnits} units let`
+          ? data.awaitingVerificationUnits > 0
+            ? `${data.occupiedUnits} of ${data.totalUnits} units let · ${data.awaitingVerificationUnits} awaiting verification`
+            : `${data.occupiedUnits} of ${data.totalUnits} units let`
           : 'No units yet',
     },
   ];
@@ -737,6 +742,25 @@ export default async function DashboardPage({ searchParams }: SearchParams) {
             <div className="mt-2">
               <Meter value={data.occupancyPct ?? 0} tone="success" />
             </div>
+            {data.awaitingVerificationUnits > 0 ? (
+              <>
+                <div className="mt-3 flex items-center justify-between text-[13px]">
+                  <span className="text-muted-foreground">Awaiting verification</span>
+                  <span className="tabular font-semibold text-foreground">
+                    {data.awaitingVerificationUnits}
+                  </span>
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[13px]">
+                  <span className="text-muted-foreground">Vacant</span>
+                  <span className="tabular font-semibold text-foreground">{data.vacantUnits}</span>
+                </div>
+                <p className="mt-2 text-[12px] text-muted-foreground">
+                  Occupancies awaiting verification are recorded (for example from an import) but
+                  not yet confirmed; confirm or end each one on its unit page. They are not counted
+                  as let or as vacant.
+                </p>
+              </>
+            ) : null}
             {data.occupiedWithOpenMaintenance > 0 ? (
               <p className="mt-2 text-[12px] text-muted-foreground">
                 {data.occupiedWithOpenMaintenance} occupied{' '}
@@ -1003,6 +1027,7 @@ async function loadData(filters: {
     profileResult,
     ownersResult,
     propertyOwnersResult,
+    pendingOccupanciesResult,
   ] = await Promise.all([
     supabase
       .from('properties')
@@ -1113,6 +1138,13 @@ async function loadData(filters: {
       .from('property_owners')
       .select('property_id, owner_id, ownership_pct, properties!inner(org_id)')
       .in('properties.org_id', orgs),
+    // Occupancies awaiting verification (for example from a rental-schedule import), so those units
+    // are shown as awaiting verification rather than as vacant.
+    supabase
+      .from('unit_occupancies')
+      .select('unit_occupancy_units(unit_id, released_at)')
+      .in('org_id', orgs)
+      .eq('status', 'pending_verification'),
   ]);
   if (propertiesResult.error)
     throw new Error(`Failed to load properties: ${propertiesResult.error.message}`);
@@ -1155,7 +1187,21 @@ async function loadData(filters: {
   // applies (the property filter used to be ignored here).
   const units = allUnits.filter((u) => u.status !== 'archived' && inScope(scope, u.property_id));
   const occupiedUnits = units.filter((u) => u.status === 'occupied').length;
-  const vacantUnits = units.filter((u) => u.status === 'vacant').length;
+  const pendingUnitIds = new Set(
+    (
+      (pendingOccupanciesResult.data ?? []) as Array<{
+        unit_occupancy_units: Array<{ unit_id: string; released_at: string | null }> | null;
+      }>
+    ).flatMap((o) =>
+      (o.unit_occupancy_units ?? []).filter((u) => u.released_at === null).map((u) => u.unit_id),
+    ),
+  );
+  const awaitingVerificationUnits = units.filter(
+    (u) => u.status !== 'occupied' && pendingUnitIds.has(u.id),
+  ).length;
+  const vacantUnits = units.filter(
+    (u) => u.status === 'vacant' && !pendingUnitIds.has(u.id),
+  ).length;
   const occupancyPct = units.length > 0 ? Math.round((occupiedUnits / units.length) * 100) : null;
   const openTickets = (maintenanceResult.data ?? []).filter((t) => inScope(scope, t.property_id));
   const unitsWithOpenTickets = new Set(openTickets.map((t) => t.unit_id).filter(Boolean));
@@ -1387,6 +1433,7 @@ async function loadData(filters: {
     totalUnits: units.length,
     vacantUnits,
     occupiedUnits,
+    awaitingVerificationUnits,
     occupancyPct,
     occupancyDelta: null, // No historical occupancy snapshot exists to compute a real delta from.
     portfolioValue,
