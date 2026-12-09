@@ -131,6 +131,8 @@ export async function resolvePortalSession(): Promise<PortalSession | null> {
     };
   });
 
+  orderMembershipsUsableFirst(organizations);
+
   const supportSessions: ActiveSupportSession[] = (supportSessionsResult.data ?? []).map((row) => ({
     orgId: row.org_id as string,
     sessionId: row.id as string,
@@ -158,6 +160,28 @@ export async function resolvePortalSession(): Promise<PortalSession | null> {
     isPlatformAdmin: (platformAdminCount ?? 0) > 0,
     supportSessions,
   };
+}
+
+/** Organisation states in which the dashboard sends members to /access-restricted (or which are retired). */
+const RESTRICTED_ORG_STATUSES: ReadonlySet<string> = new Set([
+  'suspended',
+  'cancelled',
+  'archived',
+]);
+
+/**
+ * Many pages treat the first active membership as "the" organisation, and the memberships query
+ * has no natural order. A user who is staff in a working organisation and also belongs to a
+ * suspended or cancelled one (for example their own lapsed trial) must not land on the restricted
+ * one and be locked out (production, 2026-12-09). Stable sort: only memberships in restricted
+ * organisations move after the others; every other relative order is unchanged.
+ */
+export function orderMembershipsUsableFirst(memberships: OrgMembership[]): OrgMembership[] {
+  return memberships.sort(
+    (a, b) =>
+      Number(RESTRICTED_ORG_STATUSES.has(a.orgStatus)) -
+      Number(RESTRICTED_ORG_STATUSES.has(b.orgStatus)),
+  );
 }
 
 /**
