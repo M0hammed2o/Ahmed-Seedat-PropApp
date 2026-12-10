@@ -1,111 +1,106 @@
-# PropVault
+# Proplyst — Property Management Platform
 
-A secure, modern SaaS mobile application for individual owners of multiple properties: a personal property **document vault and payment-tracking** app. Not a property-agency ERP, rental-management platform, or accounting package. "PropVault" is a temporary internal product name (see PROJECT.md).
+## Overview
 
-Customers register, subscribe, add properties, upload bills/statements/receipts/proofs of payment, get documents auto-organised and (eventually) auto-extracted, track paid/unpaid/overdue status per property per month, and unlock the app with biometrics. A separate web dashboard lets the SaaS operator run the business.
+Proplyst is a commercial property management software platform developed by NextGen Intelligence to centralise property administration, tenant management, billing and operational workflows.
 
-Full product/architecture context: PROJECT.md, ARCHITECTURE.md, DATABASE.md, SECURITY.md, SUBSCRIPTIONS.md, DOCUMENT_INTELLIGENCE.md, DESIGN_SYSTEM.md, ADMIN_DASHBOARD.md, DEPLOYMENT.md, TESTING.md, PRIVACY_AND_COMPLIANCE.md, DECISIONS.md, WORKLOG.md, TODO.md, KNOWN_BUGS.md, ENVIRONMENT.md.
+The platform was originally developed under the internal project name AmexiGapProp App before being commercially rebranded as Proplyst.
 
-## Monorepo structure
+The repository retains its original development name for historical and technical continuity.
 
-```
-apps/
-  mobile/   Expo Router app (iOS/Android) — customer-facing
-  admin/    Next.js App Router app — SaaS operator dashboard
-packages/
-  ui/         design tokens shared by both apps
-  types/      shared TypeScript domain/DB types
-  validation/ shared Zod schemas
-  config/     env schema, feature flags, entitlements, plan limits
-  utils/      pure logic: dates, currency, file validation, payment-match scoring
-supabase/
-  migrations/ committed SQL schema + RLS (source of truth for the DB)
-  functions/  edge functions (Phase 2+)
-  seed/       local dev seed data
-```
+Proplyst has been commercially operational since September 2026.
 
-## Prerequisites
+## Core Features
 
-- Node.js 20+ (see `.nvmrc`)
-- pnpm 9+ (`corepack enable && corepack prepare pnpm@9.15.0 --activate`)
-- For mobile native builds: Expo Go (quick preview) or an EAS development build; Xcode/Android Studio for simulators.
-- For local Supabase: Docker + the Supabase CLI (`supabase`), for `supabase start`.
-- GitHub CLI (`gh`) is used for repo operations in this project but isn't required to develop.
+### Property Management
 
-## Install
+- Centralised property and unit management.
+- Tenant administration.
+- Lease management.
+- Property inspections.
+- Occupancy and vacancy tracking.
+- Property documentation.
 
-```bash
-pnpm install
-```
+### Financial Management
 
-## Environment configuration
+- Tenant invoicing.
+- Rental payment tracking.
+- Financial record management.
+- Outstanding balance monitoring.
+- Operational and financial reporting.
 
-Copy the example env files and fill in real values (never commit the real files):
+### Business Administration
 
-```bash
-cp apps/mobile/.env.example apps/mobile/.env
-cp apps/admin/.env.example apps/admin/.env.local
-```
+- Multi-organisation software architecture.
+- User authentication and access management.
+- Centralised management dashboards.
+- Organisation-specific configuration.
+- Digital workflow automation.
 
-See ENVIRONMENT.md for the authoritative variable list, what's required for Phase 1 local dev vs. deferred to later phases, and ownership/rotation notes.
+## Smart Utility Management
 
-## Supabase setup
+Proplyst is being extended to support smart utility management and IoT integrations, including:
 
-```bash
-supabase login
-supabase link --project-ref <your-project-ref>
-supabase db push          # applies supabase/migrations in order
-```
+- Smart water meter integration.
+- Automated consumption monitoring.
+- Main meter and individual unit meter management.
+- Utility usage reporting.
+- Abnormal consumption alerts.
+- Usage-based billing workflows.
 
-For fully local development: `supabase start` (requires Docker) spins up local Postgres/Auth/Storage; point the app env files at the printed local URL/anon key instead of a hosted project.
+These integrations form part of the platform's ongoing development roadmap.
 
-## Demo mode (no Supabase project required)
+## Commercial Deployment
 
-Both apps run entirely on realistic mock data by default — `EXPO_PUBLIC_DEMO_MODE`/`NEXT_PUBLIC_DEMO_MODE` default to `true` when unset, specifically so the product can be demonstrated with zero backend setup. Just run:
+| Metric | Details |
+|---|---|
+| Production status | Operational |
+| Client organisations | Approximately 8–9 |
+| Paying organisations | Approximately 7–8 |
+| Active trial organisations | 1 |
+| Commercial launch | September 2026 |
+| Software model | Multi-tenant SaaS |
 
-```bash
-pnpm --filter mobile dev        # expo start — press w for web, or scan the QR code
-pnpm --filter admin dev         # admin dashboard at localhost:3000, any login credentials work
-```
+## Engineering Responsibilities
 
-**This is not a safe default for a real deployment.** Demo mode makes the admin login accept any credentials and bypasses auth entirely — see the release-blocking warning at the top of SECURITY.md. Set both flags to `false` explicitly, with real Supabase credentials, before deploying anywhere reachable by anyone other than the person driving a demo.
+Developed independently by Mohammed Moosa, with end-to-end responsibility for:
 
-## Mobile development
+- System architecture and technical design.
+- Database architecture.
+- Backend services and application logic.
+- Frontend development.
+- Authentication and access management.
+- Multi-tenant application workflows.
+- Cloud infrastructure and deployment.
+- Testing, debugging and maintenance.
+- Client onboarding and technical support.
+- Smart utility integration design.
 
-```bash
-pnpm --filter mobile dev        # expo start
-```
+AI-assisted development tools are incorporated into the software engineering workflow to support implementation, testing, debugging and documentation.
 
-Subscription mock mode is on by default (`EXPO_PUBLIC_SUBSCRIPTION_MODE=mock`) so the full paywall/restore/entitlement flow works with zero App Store/Play Console setup. See SUBSCRIPTIONS.md. Set `EXPO_PUBLIC_DEMO_MODE=false` plus real `EXPO_PUBLIC_SUPABASE_URL`/`ANON_KEY` to run against a live project instead of mock data.
+## Repository Naming
 
-## Admin development
+The original repository name, AmexiGapProp App, reflects the platform's initial development identity.
 
-```bash
-pnpm --filter admin dev
-```
+The software has since been commercially rebranded as **Proplyst**. Both names refer to the same core software platform.
 
-With `NEXT_PUBLIC_DEMO_MODE=false`, requires `SUPABASE_SERVICE_ROLE_KEY` locally for server-side admin routes (server-only — never exposed to the browser bundle; see SECURITY.md). An `admin_users` row must exist for your Supabase Auth user to reach `(dashboard)` routes.
+## Product Vision
 
-## Testing
+Proplyst aims to provide an integrated property management ecosystem that reduces manual administration, improves operational visibility and connects traditional property management with intelligent automation and IoT infrastructure.
 
-```bash
-pnpm test          # runs vitest (packages, admin) + jest-expo (mobile) via Turborepo
-```
+## Development Status
 
-RLS/policy SQL tests live in `supabase/tests/` and run via `supabase test db` against a local instance (Docker) — not run automatically by `pnpm test`. See TESTING.md for current coverage and what's blocked in a sandbox without Docker.
+**Production — Active commercial deployment and ongoing feature development.**
 
-## Database migrations
+## Developer
 
-New migration: `supabase migration new <name>` inside `supabase/`, edit the generated SQL, then `supabase db push`. Never edit an already-applied/committed migration file — add a new one.
+**Mohammed Moosa**
 
-## Development subscription mock
+Founder and Software Developer — NextGen Intelligence
 
-`apps/mobile/src/features/subscriptions/MockSubscriptionProvider.ts` simulates offerings, purchase, restore, and all subscription states without any store account. Switch to the real RevenueCat SDK by setting `EXPO_PUBLIC_SUBSCRIPTION_MODE=revenuecat` once product identifiers exist.
+- Website: https://nextgenintelligence.co.za
+- LinkedIn: https://www.linkedin.com/in/mohammedmoosa1
 
-## Production subscription setup (later phase)
+## Intellectual Property
 
-Create products in App Store Connect and Google Play Console, configure them in the RevenueCat dashboard, set `EXPO_PUBLIC_REVENUECAT_API_KEY_IOS`/`_ANDROID`, flip `EXPO_PUBLIC_SUBSCRIPTION_MODE=revenuecat`, and deploy the RevenueCat webhook Edge Function (Phase 2) with `REVENUECAT_WEBHOOK_SECRET` set.
-
-## EAS build preparation (later phase)
-
-`eas.json` defines `development`/`preview`/`production` profiles. Actual builds/submission require an Expo account linked via `eas login` and Apple/Google developer accounts — not yet connected (see final delivery report for exactly what Mohammed needs to provide).
+Public visibility of this repository does not constitute permission to reproduce, redistribute or commercially exploit proprietary software. Applicable licensing terms and intellectual property rights remain reserved.
